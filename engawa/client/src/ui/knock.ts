@@ -1,5 +1,5 @@
 import { t } from '@/core/i18n';
-import type { ClientMessage } from '@/core/types';
+import type { BusyReason, ClientMessage } from '@/core/types';
 import type { Toasts } from '@/ui/notify';
 import type { SoundManager } from '@/ui/sounds';
 import type { PlayerState } from '@/world/player';
@@ -8,6 +8,10 @@ import type { PlayerState } from '@/world/player';
 // covers the pending window, so you can't spam someone while waiting for a
 // reply. The no-answer timeout matches it: once it fires the cooldown is up too.
 export const KNOCK_COOLDOWN_MS = 20000;
+
+// The preset "can't talk now" replies, in button order. Each maps to the i18n
+// keys knock.reply.<reason> (button) and knock.busy.<reason> (what the knocker sees).
+export const BUSY_REASONS: readonly BusyReason[] = ['call', 'meeting', 'busy'];
 
 export interface KnockDeps {
   // The authoritative player map (owned by App). Used to resolve names and to
@@ -70,9 +74,9 @@ export class KnockController {
     this.pending.set(userId, timer);
   }
 
-  // Someone knocked us: offer an accept/decline toast. Accepting tells them OK
-  // and walks us over to them (the responder goes to the caller, like Gather);
-  // 「あとで」 declines politely.
+  // Someone knocked us: offer an accept toast plus preset "can't now" replies.
+  // Accepting tells them OK and walks us over to them (the responder goes to the
+  // caller, like Gather); a preset reply declines and says why.
   received(fromUserId: string, name: string) {
     // Remember knocks that land in a background tab: the toast below expires
     // after KNOCK_COOLDOWN_MS, possibly before the user comes back (#140).
@@ -90,25 +94,29 @@ export class KnockController {
             this.deps.goTo(fromUserId);
           },
         },
-        {
-          label: t('knock.later'),
-          onClick: () => this.deps.send({ type: 'knock-reply', to: fromUserId, accept: false }),
-        },
+        // One tap declines with a preset reason the knocker will see (and hear).
+        ...BUSY_REASONS.map((reason) => ({
+          label: t(`knock.reply.${reason}`),
+          onClick: () =>
+            this.deps.send({ type: 'knock-reply', to: fromUserId, accept: false, reason }),
+        })),
       ],
       KNOCK_COOLDOWN_MS,
     );
   }
 
   // Reply to a knock we sent. On accept the responder walks over to us (they
-  // call goTo on their side), so we just acknowledge; on decline we say so
-  // quietly. Either way the reply clears our pending timer and cooldown so we
-  // can try again right away.
-  reply(fromUserId: string, name: string, accept: boolean) {
+  // call goTo on their side), so we just acknowledge; on decline we say why (the
+  // preset reason, or the generic line when none came) with a soft chime. Either
+  // way the reply clears our pending timer and cooldown so we can try again
+  // right away.
+  reply(fromUserId: string, name: string, accept: boolean, reason?: BusyReason) {
     this.forget(fromUserId);
     if (accept) {
       this.deps.toasts.info(t('knock.accepted', { name }));
     } else {
-      this.deps.toasts.info(t('knock.busy', { name }));
+      this.deps.toasts.info(t(reason ? `knock.busy.${reason}` : 'knock.busy', { name }));
+      this.deps.sounds.busyReply();
     }
   }
 

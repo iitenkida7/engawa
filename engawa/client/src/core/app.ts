@@ -1519,7 +1519,7 @@ export class App {
         break;
       }
       case 'knock-reply': {
-        this.knocks.reply(msg.from, msg.name, msg.accept);
+        this.knocks.reply(msg.from, msg.name, msg.accept, msg.reason);
         break;
       }
       case 'sfu-peer-tracks': {

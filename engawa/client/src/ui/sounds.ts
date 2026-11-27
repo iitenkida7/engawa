@@ -74,6 +74,14 @@ export class SoundManager {
     this.playSequence([1318.51, 1046.5], 0.9, 0.26, 0.24, [1, 0.5, 0.3, 0.18]); // E6 → C6
   }
 
+  // Soft falling "ポン・ポン" when someone we knocked says they can't talk now.
+  // Lower and gentler than the doorbell so it reads as a quiet "not right now"
+  // rather than another call. Rare and a direct reply to us, so it is exempt
+  // from the enter/leave rate limit like knock().
+  busyReply() {
+    this.playSequence([659.25, 523.25], 0.3, 0.16, 0.18, [1, 0.3]); // E5 → C5
+  }
+
   // `gap` is the time between note STARTS; it defaults to `durEach` so notes play
   // back-to-back, but can be shorter than the note length to let notes overlap and
   // ring (a chime), or longer to space them out. `harmonics` are the relative gains
