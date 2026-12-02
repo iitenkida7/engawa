@@ -244,15 +244,15 @@ const STR: Record<string, Record<Lang, string>> = {
   },
   'knock.busy': { ja: '{name} さんは今は手が離せないようです', en: '{name} is tied up right now' },
   'knock.busy.call': {
-    ja: '{name} さんは電話中です。少し待ってね',
+    ja: '{name} さんは電話中です。少々お待ちください',
     en: '{name} is on a call — try again in a bit',
   },
   'knock.busy.meeting': {
-    ja: '{name} さんは会議中です。少し待ってね',
+    ja: '{name} さんは会議中です。少々お待ちください',
     en: '{name} is in a meeting — try again in a bit',
   },
   'knock.busy.busy': {
-    ja: '{name} さんは現在別件対応中です。少し待ってね',
+    ja: '{name} さんは現在別件対応中です。少々お待ちください',
     en: '{name} is busy with something else — try again in a bit',
   },
   'knock.someone': { ja: '相手', en: 'someone' },
