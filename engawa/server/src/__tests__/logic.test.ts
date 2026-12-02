@@ -69,15 +69,15 @@ describe('verifyAccessPassword', () => {
 
 describe('normalizeBusyReason', () => {
   test('keeps the whitelisted preset reasons', () => {
-    expect(normalizeBusyReason('call')).toBe('call');
-    expect(normalizeBusyReason('meeting')).toBe('meeting');
-    expect(normalizeBusyReason('busy')).toBe('busy');
+    expect(normalizeBusyReason('wait5')).toBe('wait5');
+    expect(normalizeBusyReason('wait10')).toBe('wait10');
+    expect(normalizeBusyReason('later')).toBe('later');
   });
 
   test('drops anything else (including non-strings)', () => {
     expect(normalizeBusyReason(undefined)).toBeUndefined();
     expect(normalizeBusyReason('lunch')).toBeUndefined();
-    expect(normalizeBusyReason('CALL')).toBeUndefined();
+    expect(normalizeBusyReason('WAIT5')).toBeUndefined();
     expect(normalizeBusyReason({})).toBeUndefined();
     expect(normalizeBusyReason(1)).toBeUndefined();
   });

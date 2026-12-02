@@ -50,7 +50,7 @@ export type PlayerStatus = 'online' | 'away';
 
 // Why a knock was declined (a preset reply to "can we talk?"). A short code, not
 // text: the receiver renders it in their own language.
-export type BusyReason = 'call' | 'meeting' | 'busy';
+export type BusyReason = 'wait5' | 'wait10' | 'later';
 
 export type ClientMessage =
   // `workspace` is legacy (single-space now); the client no longer sends it and

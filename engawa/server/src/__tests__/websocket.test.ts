@@ -1269,7 +1269,7 @@ describe('createWebSocketHandler — knock', () => {
       type: 'knock-reply',
       to: knocker.data.userId,
       accept: false,
-      reason: 'meeting',
+      reason: 'wait10',
     });
 
     expect(knocker.sent).toContainEqual({
@@ -1277,7 +1277,7 @@ describe('createWebSocketHandler — knock', () => {
       from: replier.data.userId,
       name: 'Bob',
       accept: false,
-      reason: 'meeting',
+      reason: 'wait10',
     });
   });
 
@@ -1297,7 +1297,7 @@ describe('createWebSocketHandler — knock', () => {
       type: 'knock-reply',
       to: knocker.data.userId,
       accept: true,
-      reason: 'call',
+      reason: 'wait5',
     });
 
     const replies = knocker.sent.filter((m) => m.type === 'knock-reply') as {

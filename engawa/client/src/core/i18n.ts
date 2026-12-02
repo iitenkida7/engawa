@@ -235,25 +235,25 @@ const STR: Record<string, Record<Lang, string>> = {
   'knock.wantsTalk': { ja: '{name} さんが話したがっています', en: '{name} would like to talk' },
   'knock.accept': { ja: '応じる', en: 'Accept' },
   // Decline buttons (preset replies) and what the knocker reads back.
-  'knock.reply.call': { ja: '電話中', en: 'On a call' },
-  'knock.reply.meeting': { ja: '会議中', en: 'In a meeting' },
-  'knock.reply.busy': { ja: '別件対応中', en: 'Busy' },
+  'knock.reply.wait5': { ja: '5分待ってください', en: 'Wait 5 min' },
+  'knock.reply.wait10': { ja: '10分待ってください', en: 'Wait 10 min' },
+  'knock.reply.later': { ja: 'あとで話しかけに行きます', en: "I'll come find you" },
   'knock.accepted': {
     ja: '{name} さんが応じました。来てくれます',
     en: '{name} accepted — on their way',
   },
   'knock.busy': { ja: '{name} さんは今は手が離せないようです', en: '{name} is tied up right now' },
-  'knock.busy.call': {
-    ja: '{name} さんは電話中です。少々お待ちください',
-    en: '{name} is on a call — try again in a bit',
+  'knock.busy.wait5': {
+    ja: '{name} さんは現在手が離せません。5分待ってください',
+    en: '{name} is tied up right now — please wait 5 minutes',
   },
-  'knock.busy.meeting': {
-    ja: '{name} さんは会議中です。少々お待ちください',
-    en: '{name} is in a meeting — try again in a bit',
+  'knock.busy.wait10': {
+    ja: '{name} さんは現在手が離せません。10分待ってください',
+    en: '{name} is tied up right now — please wait 10 minutes',
   },
-  'knock.busy.busy': {
-    ja: '{name} さんは現在別件対応中です。少々お待ちください',
-    en: '{name} is busy with something else — try again in a bit',
+  'knock.busy.later': {
+    ja: '{name} さんは現在手が離せません。あとで話しかけに行きます',
+    en: "{name} is tied up right now — they'll come find you later",
   },
   'knock.someone': { ja: '相手', en: 'someone' },
   'knock.missed': {

@@ -181,8 +181,8 @@ describe('KnockController', () => {
     const players = new Map([['u1', player('田中')]]);
     const h = setup(players);
     h.ctrl.request('u1');
-    h.ctrl.reply('u1', '田中', false, 'call');
-    expect(h.infos.at(-1)).toBe(t('knock.busy.call', { name: '田中' }));
+    h.ctrl.reply('u1', '田中', false, 'wait5');
+    expect(h.infos.at(-1)).toBe(t('knock.busy.wait5', { name: '田中' }));
     expect(h.busyReplies).toBe(1);
     h.ctrl.onPlayerLeft('u1');
   });

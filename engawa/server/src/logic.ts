@@ -34,7 +34,7 @@ export function verifyAccessPassword(
  * (undefined), so the receiver falls back to the plain "tied up" message.
  */
 export function normalizeBusyReason(reason: unknown): BusyReason | undefined {
-  return reason === 'call' || reason === 'meeting' || reason === 'busy' ? reason : undefined;
+  return reason === 'wait5' || reason === 'wait10' || reason === 'later' ? reason : undefined;
 }
 
 /**

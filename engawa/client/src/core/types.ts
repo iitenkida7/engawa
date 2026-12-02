@@ -31,7 +31,7 @@ export type PlayerStatus = 'online' | 'away';
 
 // Why a knock was declined (a preset reply to "can we talk?"). A short code, not
 // text: the receiver renders it in their own language. Mirrors server/src/types.ts.
-export type BusyReason = 'call' | 'meeting' | 'busy';
+export type BusyReason = 'wait5' | 'wait10' | 'later';
 
 // The payload of an `annotate` message (both directions); see the server's
 // normalizeAnnotation for the bounds it enforces.

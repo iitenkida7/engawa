@@ -11,7 +11,7 @@ export const KNOCK_COOLDOWN_MS = 20000;
 
 // The preset "can't talk now" replies, in button order. Each maps to the i18n
 // keys knock.reply.<reason> (button) and knock.busy.<reason> (what the knocker sees).
-export const BUSY_REASONS: readonly BusyReason[] = ['call', 'meeting', 'busy'];
+export const BUSY_REASONS: readonly BusyReason[] = ['wait5', 'wait10', 'later'];
 
 export interface KnockDeps {
   // The authoritative player map (owned by App). Used to resolve names and to
