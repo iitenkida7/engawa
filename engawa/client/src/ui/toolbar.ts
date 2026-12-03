@@ -58,6 +58,7 @@ export class ToolbarController {
   private onRecordingChange: (recording: boolean) => void;
   private onOpenAvatar: () => void;
   private onOpenShortcuts: () => void;
+  private onReconnectMedia: () => void;
   private onTestNotify: () => void;
   private toggleDebug: () => void;
   private isDebugOpen: () => boolean;
@@ -109,6 +110,8 @@ export class ToolbarController {
     onRecordingChange: (recording: boolean) => void;
     onOpenAvatar: () => void;
     onOpenShortcuts: () => void;
+    // Rebuild the call's media connections in place (no leave / re-enter).
+    onReconnectMedia: () => void;
     onTestNotify: () => void;
     toggleDebug: () => void;
     isDebugOpen: () => boolean;
@@ -138,6 +141,7 @@ export class ToolbarController {
     this.onRecordingChange = opts.onRecordingChange;
     this.onOpenAvatar = opts.onOpenAvatar;
     this.onOpenShortcuts = opts.onOpenShortcuts;
+    this.onReconnectMedia = opts.onReconnectMedia;
     this.onTestNotify = opts.onTestNotify;
     this.toggleDebug = opts.toggleDebug;
     this.isDebugOpen = opts.isDebugOpen;
@@ -868,6 +872,7 @@ export class ToolbarController {
       menu.appendChild(item);
     };
     addItem(t('toolbar.editAvatar'), () => this.onOpenAvatar());
+    addItem(t('toolbar.reconnectMedia'), () => this.onReconnectMedia());
     addItem(t('toolbar.shortcuts'), () => this.onOpenShortcuts());
     addItem(t('toolbar.testNotify'), () => this.onTestNotify());
     addItem(this.isDebugOpen() ? t('toolbar.closeDebug') : t('toolbar.openDebug'), () =>
