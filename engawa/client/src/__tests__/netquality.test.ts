@@ -8,6 +8,9 @@ import {
   INITIAL_TIER_STATE,
   type NetTier,
   TIER_DOWNGRADE_SAMPLES,
+  TIER_HOLD_RESET_SAMPLES,
+  TIER_RELAPSE_WINDOW_SAMPLES,
+  TIER_UPGRADE_MAX_SAMPLES,
   TIER_UPGRADE_SAMPLES,
   type TierState,
   updateTierState,
@@ -100,7 +103,7 @@ describe('updateTierState', () => {
   });
 
   it('upgrades one step only after a long streak of better samples', () => {
-    let s: TierState = { tier: 3, worse: 0, better: 0 };
+    let s: TierState = { ...INITIAL_TIER_STATE, tier: 3 };
     s = runSamples(s, Array(TIER_UPGRADE_SAMPLES - 1).fill(0) as NetTier[]);
     expect(s.tier).toBe(3);
     s = updateTierState(s, 0);
@@ -131,6 +134,65 @@ describe('updateTierState', () => {
     expect(s.tier).toBe(1);
     s = runSamples(s, Array(TIER_UPGRADE_SAMPLES).fill(0) as NetTier[]);
     expect(s.tier).toBe(0);
+  });
+});
+
+describe('updateTierState relapse backoff', () => {
+  const run = (state: TierState, tiers: NetTier[]): TierState => {
+    let s = state;
+    for (const t of tiers) s = updateTierState(s, t);
+    return s;
+  };
+  const fill = (n: number, t: NetTier) => Array(n).fill(t) as NetTier[];
+  const down = fill(TIER_DOWNGRADE_SAMPLES, 3);
+
+  it('a first collapse does not lengthen the climb', () => {
+    const s = run(INITIAL_TIER_STATE, [...down, ...down, ...down]);
+    expect(s.tier).toBe(3);
+    expect(s.upHold).toBe(TIER_UPGRADE_SAMPLES);
+  });
+
+  it('falling back soon after a climb doubles the next climb', () => {
+    let s = run({ ...INITIAL_TIER_STATE, tier: 2 }, fill(TIER_UPGRADE_SAMPLES, 0));
+    expect(s.tier).toBe(1);
+    s = run(s, down); // relapse right after the climb
+    expect(s.tier).toBe(2);
+    expect(s.upHold).toBe(TIER_UPGRADE_SAMPLES * 2);
+    s = run(s, fill(TIER_UPGRADE_SAMPLES, 0));
+    expect(s.tier).toBe(2); // the old 30s is no longer enough
+    s = run(s, fill(TIER_UPGRADE_SAMPLES, 0));
+    expect(s.tier).toBe(1);
+  });
+
+  it('one relapse through several tiers doubles the hold only once', () => {
+    let s = run({ ...INITIAL_TIER_STATE, tier: 2 }, fill(TIER_UPGRADE_SAMPLES, 0));
+    s = run(s, [...down, ...down]);
+    expect(s.tier).toBe(3);
+    expect(s.upHold).toBe(TIER_UPGRADE_SAMPLES * 2);
+  });
+
+  it('a downgrade long after the climb is not a relapse', () => {
+    let s = run({ ...INITIAL_TIER_STATE, tier: 2 }, fill(TIER_UPGRADE_SAMPLES, 0));
+    s = run(s, fill(TIER_RELAPSE_WINDOW_SAMPLES, 1));
+    s = run(s, down);
+    expect(s.upHold).toBe(TIER_UPGRADE_SAMPLES);
+  });
+
+  it('the hold is capped', () => {
+    let s: TierState = { ...INITIAL_TIER_STATE, tier: 1, upHold: TIER_UPGRADE_MAX_SAMPLES };
+    s = run(s, fill(TIER_UPGRADE_MAX_SAMPLES, 0));
+    expect(s.tier).toBe(0);
+    s = run(s, fill(TIER_DOWNGRADE_SAMPLES, 1));
+    expect(s.upHold).toBe(TIER_UPGRADE_MAX_SAMPLES);
+  });
+
+  it('a calm stretch at tier 0 resets the hold', () => {
+    let s: TierState = { ...INITIAL_TIER_STATE, upHold: 24 };
+    s = run(s, fill(TIER_HOLD_RESET_SAMPLES - 1, 0));
+    expect(s.upHold).toBe(24);
+    s = run(s, [1]); // a lone noisy sample does not break the calm
+    s = run(s, [0]);
+    expect(s.upHold).toBe(TIER_UPGRADE_SAMPLES);
   });
 });
 

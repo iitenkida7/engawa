@@ -78,20 +78,26 @@ export function resetNetLog(): void {
 }
 
 // Pure: the export payload for a given entry list (injectable meta for tests).
+// One entry per line: the export carries up to an hour of quality samples, and
+// pretty-printing every field would multiply its size several times over while
+// a line per entry stays just as readable and grep-able.
 export function formatNetLogExport(
   entries: readonly NetLogEntry[],
   meta: { exportedAt: number; userAgent: string },
 ): string {
-  return JSON.stringify(
-    { exportedAt: new Date(meta.exportedAt).toISOString(), userAgent: meta.userAgent, entries },
-    null,
-    1,
-  );
+  const head = JSON.stringify({
+    exportedAt: new Date(meta.exportedAt).toISOString(),
+    userAgent: meta.userAgent,
+  });
+  const lines = entries.map((e) => JSON.stringify(e)).join(',\n');
+  return `${head.slice(0, -1)},"entries":[\n${lines}\n]}`;
 }
 
-// The string copied to the clipboard by the debug console's log button.
+// The string copied to the clipboard by the debug console's log button. Both
+// rings: without the quality samples an exported net-tier change can't say
+// which signal (loss / RTT / uplink estimate) drove it.
 export function exportNetLog(): string {
-  return formatNetLogExport(log.entries(), {
+  return formatNetLogExport(netLogEntries(), {
     exportedAt: Date.now(),
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
   });
