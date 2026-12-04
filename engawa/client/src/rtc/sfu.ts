@@ -714,6 +714,18 @@ export class SfuManager {
     const pc = await this.ensurePc();
     const sid = await this.ensureSession();
 
+    // Reserve an idle mic slot alongside the first video push. Turning the mic
+    // on later (camera already on, mic off — common in a meeting) then only
+    // replaceTracks into it, instead of a local re-offer that renegotiates every
+    // pulled track mid-call and often froze the call. Added first so the m-line
+    // order is stable; it stays out of the directory until the mic is published.
+    const micSlot =
+      kind !== 'mic' && !this.localTracks.has('mic')
+        ? pc.addTransceiver('audio', {
+            direction: 'sendonly',
+            sendEncodings: this.sendEncodingsFor('mic'),
+          })
+        : null;
     const tx = pc.addTransceiver(track, {
       direction: 'sendonly',
       sendEncodings: this.sendEncodingsFor(kind),
@@ -724,13 +736,28 @@ export class SfuManager {
       sdp: transformSdpForLowLatency(offer.sdp ?? ''),
     });
 
+    const pushes = [{ location: 'local', mid: tx.mid, trackName }];
+    if (micSlot) pushes.push({ location: 'local', mid: micSlot.mid, trackName: 'mic' });
     const resp = await this.api<TracksResponse>(`/${sid}/tracks/new`, 'POST', {
       sessionDescription: { type: 'offer', sdp: pc.localDescription?.sdp ?? '' },
-      tracks: [{ location: 'local', mid: tx.mid, trackName }],
+      tracks: pushes,
     });
     const pushErr = sfuErrorMessage(resp);
     if (pushErr) throw new Error(`sfu push: ${pushErr}`);
     if (resp.sessionDescription) await pc.setRemoteDescription(resp.sessionDescription);
+
+    // Keep the reserved slot only if the SFU accepted it; otherwise the mic just
+    // takes the ordinary fresh-push path when it is turned on.
+    const micResult = resp.tracks?.find((t) => t.trackName === 'mic') ?? resp.tracks?.[1];
+    if (micSlot && !micResult?.errorCode) {
+      this.localTracks.set('mic', {
+        kind: 'mic',
+        trackName: 'mic',
+        sender: micSlot.sender,
+        streamId: '',
+        published: false,
+      });
+    }
 
     this.localTracks.set(trackName, {
       kind,

@@ -58,10 +58,18 @@ class FakeRTCPeerConnection {
       track: { id: trackId, addEventListener() {} },
     });
   }
-  addTransceiver() {
+  // Idle slots reserved by kind ('audio' with no track, the pre-reserved mic)
+  // are counted apart, so transceiverCount / lastSender keep tracking the
+  // transceivers that carry a pushed track.
+  reservedSlots: ReturnType<typeof makeFakeSender>[] = [];
+  addTransceiver(trackOrKind: unknown) {
     this.assertOpen();
-    this.transceiverCount++;
     const sender = makeFakeSender();
+    if (typeof trackOrKind === 'string') {
+      this.reservedSlots.push(sender);
+      return { mid: `slot-${this.reservedSlots.length}`, sender };
+    }
+    this.transceiverCount++;
     this.lastSender = sender;
     return { mid: '0', sender };
   }
@@ -339,6 +347,64 @@ describe('SfuManager replaceLocalStream device switch (issue #148)', () => {
     await published;
     expect(events.onPublished).toHaveBeenCalledTimes(1);
     expect(createdPcs[0].transceiverCount).toBe(1);
+  });
+});
+
+describe('SfuManager reserved mic slot (mic on while the camera is live)', () => {
+  it('reserves an idle mic slot with the first camera push, unannounced', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    const published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const pc = createdPcs[0];
+    expect(pc.reservedSlots.length).toBe(1);
+    const push = fetchMock.mock.calls.find((c) => String(c[0]).includes('/tracks/new'));
+    expect(requestedTracks(push?.[1] as RequestInit).map((t) => t.trackName)).toEqual([
+      'cam',
+      'mic',
+    ]);
+    // The slot carries no media, so peers must not be told to pull it.
+    expect(events.onPublished).toHaveBeenLastCalledWith('sess-1', [
+      { kind: 'cam', trackName: 'cam' },
+    ]);
+  });
+
+  it('turning the mic on fills the slot in place — no renegotiation', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    let published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const pc = createdPcs[0];
+    fetchMock.mockClear();
+
+    published = waitPublish();
+    const mic = makeStream('mic');
+    sfu.addLocalStream(mic, 'mic');
+    await published;
+
+    expect(pc.reservedSlots[0]._replaced()).toContain(mic.getAudioTracks()[0]);
+    expect(pc.transceiverCount).toBe(1);
+    const repushed = fetchMock.mock.calls.some((c) => String(c[0]).includes('/tracks/new'));
+    expect(repushed).toBe(false);
+    // Still gets the mic's top network priority.
+    const enc = pc.reservedSlots[0]._params().encodings[0] as { priority?: string };
+    expect(enc.priority).toBe('high');
+    expect(events.onPublished).toHaveBeenLastCalledWith('sess-1', [
+      { kind: 'mic', trackName: 'mic' },
+      { kind: 'cam', trackName: 'cam' },
+    ]);
+    expect(events.onFailed).not.toHaveBeenCalled();
+  });
+
+  it('a mic published first reserves nothing extra', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    const published = waitPublish();
+    sfu.addLocalStream(makeStream('mic'), 'mic');
+    await published;
+    expect(createdPcs[0].reservedSlots.length).toBe(0);
   });
 });
 
