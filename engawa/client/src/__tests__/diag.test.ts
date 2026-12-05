@@ -12,22 +12,24 @@ import {
 } from '@/rtc/diag';
 import type { RtcConn, RtcStreamRate } from '@/rtc/rtcstats';
 
+// The packet counts behind a loss %, as diffRtcStats reports them (1000 packets).
+const counts = (pct = 0) => ({ packetLossPct: pct, packets: 1000, packetsLost: pct * 10 });
 const recv = (over: Partial<RtcStreamRate> = {}): RtcStreamRate => ({
   dir: 'recv',
   kind: 'audio',
   ssrc: 1,
   kbps: 40,
-  packetLossPct: 0,
   jitterMs: 5,
   ...over,
+  ...counts(over.packetLossPct),
 });
 const send = (over: Partial<RtcStreamRate> = {}): RtcStreamRate => ({
   dir: 'send',
   kind: 'audio',
   ssrc: 2,
   kbps: 40,
-  packetLossPct: 0,
   ...over,
+  ...counts(over.packetLossPct),
 });
 const conn = (id: string, streams: RtcStreamRate[], over: Partial<RtcConn> = {}): RtcConn => ({
   id,

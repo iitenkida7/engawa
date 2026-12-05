@@ -1063,6 +1063,11 @@ export class RemoteMediaView {
     this.layout.setLayoutMode(mode);
   }
 
+  // Whether the immersive meeting view covers the map (see isMeetingCovering).
+  mapCovered(): boolean {
+    return this.layout.isMeetingCovering();
+  }
+
   // Enters/leaves the immersive meeting layout (issue #263). The App calls this
   // every frame with whether the local user is standing in a meeting-room zone;
   // it no-ops when unchanged.
@@ -1145,5 +1150,15 @@ export class RemoteMediaView {
     // display:none and reads 0, which the layer picker treats as off screen
     // (issue #269).
     return tile.container.clientWidth;
+  }
+
+  // Whether a remote user's tile is laid out on screen, or null when they have
+  // no tile. False for one trimmed from a capped layout (display:none). Unlike
+  // cameraTileWidth it does not need a camera stream, so the App can tell when
+  // a tile whose camera pull it paused comes back into view.
+  tileShown(userId: string): boolean | null {
+    const tile = this.remoteTiles.get(userId);
+    if (!tile) return null;
+    return tile.container.clientWidth > 0;
   }
 }

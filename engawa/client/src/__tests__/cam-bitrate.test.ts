@@ -3,6 +3,8 @@ import {
   CAM_BITRATE_QUIET,
   CAM_BITRATE_SPEAKING,
   CAM_FPS,
+  CAM_PAUSE_PAGE_MS,
+  CAM_PAUSE_TILE_MS,
   CAM_SCALE_QUIET,
   CAM_SCALE_SPEAKING,
   CAM_THROTTLE_MIN_PEERS,
@@ -35,6 +37,7 @@ import {
   SIMULCAST_HYSTERESIS_PX,
   SPEAKER_HOLD_MS,
   sfuCamSimulcast,
+  shouldPauseCamPull,
 } from '@/rtc/cam-bitrate';
 
 describe('computeCamEncoding', () => {
@@ -419,5 +422,33 @@ describe('SCREEN_CAPTURE_CONSTRAINTS', () => {
     }
     expect(c.frameRate.max).toBeGreaterThanOrEqual(SFU_SCREEN_MAX_FRAMERATE);
     expect(c.width.max).toBeGreaterThanOrEqual(SFU_SCREEN_MAX_LONG_EDGE);
+  });
+});
+
+describe('shouldPauseCamPull', () => {
+  const base = { tileHiddenMs: null, pageHiddenMs: null, keepAll: false };
+
+  it('keeps pulling a camera that is on screen', () => {
+    expect(shouldPauseCamPull(base)).toBe(false);
+  });
+
+  it('pauses a tile trimmed out of view once it has stayed hidden', () => {
+    expect(shouldPauseCamPull({ ...base, tileHiddenMs: CAM_PAUSE_TILE_MS - 1 })).toBe(false);
+    expect(shouldPauseCamPull({ ...base, tileHiddenMs: CAM_PAUSE_TILE_MS })).toBe(true);
+  });
+
+  it('waits longer for a hidden tab, so a glance away costs nothing', () => {
+    expect(shouldPauseCamPull({ ...base, pageHiddenMs: CAM_PAUSE_TILE_MS })).toBe(false);
+    expect(shouldPauseCamPull({ ...base, pageHiddenMs: CAM_PAUSE_PAGE_MS })).toBe(true);
+  });
+
+  it('never pauses while a recording or the face window uses the tiles', () => {
+    expect(
+      shouldPauseCamPull({
+        tileHiddenMs: CAM_PAUSE_TILE_MS,
+        pageHiddenMs: CAM_PAUSE_PAGE_MS,
+        keepAll: true,
+      }),
+    ).toBe(false);
   });
 });

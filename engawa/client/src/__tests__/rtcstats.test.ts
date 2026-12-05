@@ -184,6 +184,8 @@ describe('diffRtcStats — send streams', () => {
       resolution: '320x240',
       codec: 'VP8',
       packetLossPct: 5, // 5 lost / 100 sent
+      packetsLost: 5,
+      packets: 100,
     });
   });
 
@@ -385,15 +387,15 @@ describe('summarizeConnQuality', () => {
     ...over,
   });
 
-  it('takes worst-case health signals and totals the rates', () => {
+  it('takes the worst link, sums loss over streams, and totals the rates', () => {
     const q = summarizeConnQuality([
       conn({
         id: 'a',
         rttMs: 40,
         availableOutgoingKbps: 900,
         streams: [
-          stream({ dir: 'send', kbps: 100, packetLossPct: 1 }),
-          stream({ dir: 'recv', kbps: 200, packetLossPct: 4, jitterMs: 25 }),
+          stream({ dir: 'send', kbps: 100, packets: 900, packetsLost: 9 }),
+          stream({ dir: 'recv', kbps: 200, packets: 400, packetsLost: 16, jitterMs: 25 }),
         ],
       }),
       conn({
@@ -401,19 +403,44 @@ describe('summarizeConnQuality', () => {
         rttMs: 250,
         availableOutgoingKbps: 400,
         streams: [
-          stream({ dir: 'send', kbps: 50, packetLossPct: 7 }),
-          stream({ dir: 'recv', kbps: 10, jitterMs: 90 }),
+          stream({ dir: 'send', kbps: 50, packets: 100, packetsLost: 7 }),
+          stream({ dir: 'recv', kbps: 10, packets: 100, packetsLost: 0, jitterMs: 90 }),
         ],
       }),
     ]);
     expect(q.conns).toBe(2);
     expect(q.rttMs).toBe(250);
-    expect(q.sendLossPct).toBe(7);
-    expect(q.recvLossPct).toBe(4);
+    expect(q.sendLossPct).toBe(1.6); // 16 / 1000
+    expect(q.recvLossPct).toBe(3.2); // 16 / 500
     expect(q.recvJitterMs).toBe(90);
     expect(q.sendKbps).toBe(150);
     expect(q.recvKbps).toBe(210);
     expect(q.availableOutgoingKbps).toBe(400);
+  });
+
+  it('does not let one small stream speak for the whole downlink', () => {
+    // 24 q-layer cameras at ~60 packets a sample; one of them lost 3 (5%).
+    const streams = Array.from({ length: 24 }, (_, i) =>
+      stream({ dir: 'recv', kind: 'video', ssrc: i, kbps: 50, packets: 60, packetsLost: 0 }),
+    );
+    streams[0] = { ...streams[0], packetsLost: 3, packetLossPct: 5 };
+    const q = summarizeConnQuality([conn({ id: 'a', streams })]);
+    expect(q.recvLossPct).toBe(0.2); // 3 / 1440, not 5
+  });
+
+  it('times the voice by flowing audio only', () => {
+    const q = summarizeConnQuality([
+      conn({
+        id: 'a',
+        streams: [
+          stream({ dir: 'recv', kind: 'audio', kbps: 30, jitterMs: 12 }),
+          // A jittery video layer and a muted mic's stale reading do not count.
+          stream({ dir: 'recv', kind: 'video', kbps: 50, jitterMs: 80 }),
+          stream({ dir: 'recv', kind: 'audio', kbps: 0, jitterMs: 200 }),
+        ],
+      }),
+    ]);
+    expect(q.recvJitterMs).toBe(12);
   });
 
   it('leaves optional fields undefined when no connection reports them', () => {

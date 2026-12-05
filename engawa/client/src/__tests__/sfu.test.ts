@@ -32,8 +32,12 @@ function makeFakeSender(encodings: Record<string, unknown>[] = [{}]) {
 // point it announces a publish: the SFU logic only needs a mid, a sender, an
 // SDP string, and the lifecycle/track listeners (which we ignore here).
 const createdPcs: FakeRTCPeerConnection[] = [];
+// The connectionState new fake PCs report (a test sets it to 'connected' to
+// stand for a transport whose media is flowing).
+let fakeConnectionState = 'new';
 
 class FakeRTCPeerConnection {
+  connectionState = fakeConnectionState;
   localDescription = { type: 'offer', sdp: 'v=0\r\n' };
   lastSender: ReturnType<typeof makeFakeSender> | null = null;
   transceiverCount = 0;
@@ -1287,5 +1291,184 @@ describe('SfuManager setPreferredLayer reports a real change (issue #312)', () =
     expect(sfu.setPreferredLayer('peer-1', 'cam', 'q')).toBe(true);
     for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
     expect(events.onFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe('SfuManager muted mic stays in the directory', () => {
+  it('mute keeps the mic announced; unmute is replaceTrack only', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    const published = waitPublish();
+    const mic = makeStream('mic');
+    sfu.addLocalStream(mic, 'mic');
+    await published;
+    const sender = createdPcs[0].lastSender!;
+    events.onPublished.mockClear();
+    fetchMock.mockClear();
+
+    sfu.removeLocalStream(mic);
+    await settle();
+    // Sending stopped, but listeners are not told to drop their pull.
+    expect(sender._replaced()).toContain(null);
+    expect(events.onPublished).not.toHaveBeenCalled();
+
+    const mic2 = makeStream('mic', '-2');
+    sfu.addLocalStream(mic2, 'mic');
+    await settle();
+    expect(sender._replaced()).toContain(mic2.getAudioTracks()[0]);
+    // Nothing is sent to the SFU, and the directory announced is unchanged.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(events.onPublished).toHaveBeenLastCalledWith('sess-1', [
+      { kind: 'mic', trackName: 'mic' },
+    ]);
+    expect(createdPcs[0].transceiverCount).toBe(1);
+  });
+
+  it('a camera turned off still leaves the directory', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    let published = waitPublish();
+    const cam = makeStream('cam');
+    sfu.addLocalStream(cam, 'cam');
+    await published;
+
+    published = waitPublish();
+    sfu.removeLocalStream(cam);
+    await published;
+    expect(events.onPublished).toHaveBeenLastCalledWith('sess-1', []);
+  });
+});
+
+describe('SfuManager batches layer requests', () => {
+  it('sends every layer change made in one tick as a single tracks/update', async () => {
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events);
+    for (const id of ['a', 'b', 'c']) {
+      sfu.setPeerTracks(id, `sess-${id}`, [{ kind: 'cam', trackName: 'cam' }]);
+    }
+    await settle();
+    fetchMock.mockClear();
+
+    for (const id of ['a', 'b', 'c']) sfu.setPreferredLayer(id, 'cam', 'h');
+    // A change superseded before the request goes out is sent once, as the last.
+    sfu.setPreferredLayer('c', 'cam', 'q');
+    await settle();
+
+    const updates = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/tracks/update'));
+    expect(updates.length).toBe(1);
+    const body = JSON.parse((updates[0][1] as RequestInit).body as string) as {
+      tracks: { mid: string; simulcast: { preferredRid: string } }[];
+    };
+    expect(body.tracks.map((t) => t.simulcast.preferredRid)).toEqual(['h', 'h', 'q']);
+    expect(new Set(body.tracks.map((t) => t.mid)).size).toBe(3);
+  });
+});
+
+describe('SfuManager paused camera pulls', () => {
+  const pulled = () =>
+    fetchMock.mock.calls
+      .filter((c) => String(c[0]).includes('/tracks/new'))
+      .flatMap((c) => requestedTracks(c[1] as RequestInit).map((t) => t.trackName));
+  const closes = () =>
+    fetchMock.mock.calls.filter((c) => String(c[0]).includes('/tracks/close')).length;
+
+  it('drops a paused camera, keeps the mic, and pulls the camera again on resume', async () => {
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setPeerTracks('peer-1', 'their-sess', [
+      { kind: 'mic', trackName: 'mic' },
+      { kind: 'cam', trackName: 'cam' },
+    ]);
+    await settle();
+    expect(pulled()).toEqual(['mic', 'cam']);
+    fetchMock.mockClear();
+
+    sfu.setCamPaused('peer-1', true);
+    await settle();
+    expect(closes()).toBe(1); // the camera only
+    expect(pulled()).toEqual([]);
+
+    // A fresh directory while paused still leaves the camera alone.
+    sfu.setPeerTracks('peer-1', 'their-sess', [
+      { kind: 'mic', trackName: 'mic' },
+      { kind: 'cam', trackName: 'cam' },
+    ]);
+    await settle();
+    expect(pulled()).toEqual([]);
+
+    sfu.setCamPaused('peer-1', false);
+    await settle();
+    expect(pulled()).toEqual(['cam']);
+    expect(events.onFailed).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when the state does not change', async () => {
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setPeerTracks('peer-1', 'their-sess', [{ kind: 'cam', trackName: 'cam' }]);
+    await settle();
+    fetchMock.mockClear();
+    sfu.setCamPaused('peer-1', false);
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('SfuManager pull request failure on a live transport', () => {
+  let timeoutSpy: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    timeoutSpy = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      queueMicrotask(fn);
+      return 0;
+    }) as unknown as typeof setTimeout);
+  });
+  afterEach(() => {
+    timeoutSpy.mockRestore();
+    fakeConnectionState = 'new';
+  });
+  const flush = async () => {
+    for (let i = 0; i < 80; i++) await new Promise<void>((r) => queueMicrotask(r));
+  };
+
+  // tracks/new answers 503 for its first `failures` calls.
+  function failPulls(failures: number) {
+    let calls = 0;
+    fetchMock = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/api/turn-credentials')) return jsonRes([]);
+      if (u.includes('/sessions/new')) return jsonRes({ sessionId: 'sess-1' });
+      if (u.includes('/tracks/new')) {
+        calls++;
+        if (calls <= failures) return { ok: false, status: 503 } as unknown as Response;
+        return jsonRes({
+          sessionDescription: { type: 'answer', sdp: 'v=0\r\n' },
+          tracks: [{ mid: '0' }],
+        });
+      }
+      return jsonRes({});
+    });
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+    return () => calls;
+  }
+
+  it('retries the pull instead of rebuilding while our media is connected', async () => {
+    fakeConnectionState = 'connected';
+    const calls = failPulls(3); // one whole request, every attempt
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setPeerTracks('peer-1', 'their-sess', [{ kind: 'cam', trackName: 'cam' }]);
+    await flush();
+
+    expect(calls()).toBe(4); // 3 failed attempts, then the per-peer retry lands
+    expect(events.onFailed).not.toHaveBeenCalled();
+  });
+
+  it('still fails the transport when it is not connected', async () => {
+    failPulls(Number.POSITIVE_INFINITY);
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setPeerTracks('peer-1', 'their-sess', [{ kind: 'cam', trackName: 'cam' }]);
+    await flush();
+    expect(events.onFailed).toHaveBeenCalledTimes(1);
   });
 });

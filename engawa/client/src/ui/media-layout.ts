@@ -228,6 +228,11 @@ export class MediaLayout {
     return this.meetingMode;
   }
 
+  // Whether the opaque meeting backdrop is up, i.e. the map is fully covered.
+  isMeetingCovering(): boolean {
+    return this.appEl.classList.contains('meeting');
+  }
+
   // Registers a callback fired whenever the layout mode changes (used by the
   // toolbar to keep its active-mode highlight in sync).
   setOnLayoutModeChange(cb: (mode: LayoutMode) => void) {
