@@ -980,10 +980,13 @@ export class App {
     // Per-peer rows let the debug console's diagnosis report say *who* was bad
     // over the last minutes, not just that the worst link was bad.
     const diags = diagnoseConns(conns, (id) => this.players.get(id)?.name ?? '', SFU_UPSTREAM_ID);
-    logNet('quality', { method, ...q, peers: peerQualityRows(diags) });
+    // `sampleTier` is this sample's own classification (before hysteresis), so an
+    // exported log shows which samples pushed a net-tier change.
+    const sampleTier = classifySample(q);
+    logNet('quality', { method, ...q, sampleTier, peers: peerQualityRows(diags) });
 
     const prevTier = this.netTierState.tier;
-    this.netTierState = updateTierState(this.netTierState, classifySample(q));
+    this.netTierState = updateTierState(this.netTierState, sampleTier);
     const tier = this.netTierState.tier;
     if (tier !== prevTier) logNet('net-tier', { from: prevTier, to: tier });
 

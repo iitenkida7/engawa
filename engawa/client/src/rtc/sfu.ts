@@ -110,6 +110,8 @@ type RemoteEntry = {
 };
 
 type PullItem = { userId: string; sessionId: string; kind: StreamKind; trackName: string };
+// A pull the SFU refused, with why (logged so a stuck retry names its cause).
+type RejectedPull = PullItem & { error: string };
 type PendingDir = { sessionId: string; tracks: SfuTrack[]; seq: number; retry: number };
 
 // Thrown by an op that outlived the transport it started on (closeAll ran while
@@ -303,7 +305,13 @@ export class SfuManager {
     const gen = this.opGen;
     for (const userId of new Set(rejected.map((r) => r.userId))) {
       const dir = dirs.get(userId)!;
-      logNet('sfu-pull-rejected', { retry: dir.retry });
+      const mine = rejected.filter((r) => r.userId === userId);
+      logNet('sfu-pull-rejected', {
+        peer: userId,
+        kinds: mine.map((r) => r.kind),
+        errors: [...new Set(mine.map((r) => r.error))],
+        retry: dir.retry,
+      });
       const delay = sfuPullRetryDelayMs(dir.retry + 1, this.hasLiveRemoteExcept(userId));
       // Still rejected against an unchanged directory after every retry, with no
       // other peer's media flowing either: the fault may be our own session
@@ -803,7 +811,7 @@ export class SfuManager {
   // the caller retries per peer instead of failing the transport (#250).
   // Rejected items are never recorded, so a later directory can re-pull them.
   // Network / renegotiation failures still throw (a transport fault).
-  private async pullBatch(items: PullItem[]): Promise<PullItem[]> {
+  private async pullBatch(items: PullItem[]): Promise<RejectedPull[]> {
     const todo = items.filter((i) => !this.remoteTracks.has(remoteKey(i.userId, i.kind)));
     if (todo.length === 0) return [];
     const pc = await this.ensurePc();
@@ -826,9 +834,9 @@ export class SfuManager {
       // each one alone, so one stale entry can't hold back everyone else's.
       if (todo.length === 1) {
         console.warn('[sfu] pull rejected', reqErr);
-        return todo;
+        return [{ ...todo[0], error: reqErr }];
       }
-      const rejected: PullItem[] = [];
+      const rejected: RejectedPull[] = [];
       for (const i of todo) rejected.push(...(await this.pullBatch([i])));
       return rejected;
     }
@@ -837,13 +845,13 @@ export class SfuManager {
     // offer SDP it just sent us — the same mid the browser exposes on the
     // transceiver in the 'track' event, so we route ontrack by it.
     const results = matchPullResults(todo, resp.tracks);
-    const rejected: PullItem[] = [];
+    const rejected: RejectedPull[] = [];
     const accepted: { item: PullItem; key: string; mid: string }[] = [];
     todo.forEach((item, idx) => {
       const r = results[idx];
       if ('error' in r) {
         console.warn(`[sfu] pull ${item.trackName} rejected`, r.error);
-        rejected.push(item);
+        rejected.push({ ...item, error: r.error });
         return;
       }
       const key = remoteKey(item.userId, item.kind);
@@ -890,14 +898,13 @@ export class SfuManager {
         // transport failure path only once those retries are exhausted.
         if (err instanceof StaleSfuOpError) throw err;
         this.assertCurrentOp(); // closeAll ran mid-await: bail as a stale op
-        logNet('sfu-pull-reneg-failed', {
-          err: err instanceof Error ? err.message : String(err),
-        });
+        const msg = err instanceof Error ? err.message : String(err);
+        logNet('sfu-pull-reneg-failed', { err: msg });
         console.warn('[sfu] pull renegotiation failed; retrying per peer', err);
         for (const a of accepted) {
           this.remoteTracks.delete(a.key);
           this.midToRemote.delete(a.mid);
-          rejected.push(a.item);
+          rejected.push({ ...a.item, error: `reneg: ${msg}` });
         }
       }
     }

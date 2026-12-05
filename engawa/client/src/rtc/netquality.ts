@@ -70,32 +70,72 @@ export function classifySample(s: QualitySample): NetTier {
 export const TIER_DOWNGRADE_SAMPLES = 2;
 export const TIER_UPGRADE_SAMPLES = 6;
 
+// Relapse backoff. A flaky Wi-Fi link recovers for half a minute, the ladder
+// climbs (restoring the camera), the extra traffic or the next dip knocks it
+// back down — and the tier flaps every minute or so, blinking the camera on
+// and off. So a downgrade soon after an upgrade doubles how long the next
+// climb must stay good (6 → 12 → 24 → 48 samples, ≤4 min). Only the climb is
+// slowed: reacting to a worsening link stays as fast as before, since that is
+// what protects the voice. Five calm minutes back at tier 0 reset the hold.
+export const TIER_RELAPSE_WINDOW_SAMPLES = 24; // downgrade ≤2 min after an upgrade
+export const TIER_UPGRADE_MAX_SAMPLES = 48;
+export const TIER_HOLD_RESET_SAMPLES = 60;
+
 export type TierState = {
   tier: NetTier;
   // Consecutive samples classifying worse / better than the current tier.
   worse: number;
   better: number;
+  // Better samples the next upgrade needs (grows on relapse).
+  upHold: number;
+  // Samples since the last upgrade that hasn't yet been judged a relapse
+  // (Infinity once judged, or before any upgrade).
+  sinceUp: number;
+  // Consecutive samples spent at tier 0 (for resetting upHold).
+  calm: number;
 };
 
-export const INITIAL_TIER_STATE: TierState = { tier: 0, worse: 0, better: 0 };
+export const INITIAL_TIER_STATE: TierState = {
+  tier: 0,
+  worse: 0,
+  better: 0,
+  upHold: TIER_UPGRADE_SAMPLES,
+  sinceUp: Number.POSITIVE_INFINITY,
+  calm: 0,
+};
 
-// Pure: fold one classified sample into the tier state machine.
+// Pure: advance the hysteresis state machine by one classified sample.
 export function updateTierState(state: TierState, sample: NetTier): TierState {
+  const sinceUp = state.sinceUp + 1;
   if (sample > state.tier) {
     const worse = state.worse + 1;
     if (worse >= TIER_DOWNGRADE_SAMPLES) {
-      return { tier: (state.tier + 1) as NetTier, worse: 0, better: 0 };
+      // Count one relapse per upgrade: a single fall through several tiers
+      // doubles the hold once, not once per step.
+      const relapse = sinceUp <= TIER_RELAPSE_WINDOW_SAMPLES;
+      return {
+        tier: (state.tier + 1) as NetTier,
+        worse: 0,
+        better: 0,
+        upHold: relapse ? Math.min(state.upHold * 2, TIER_UPGRADE_MAX_SAMPLES) : state.upHold,
+        sinceUp: Number.POSITIVE_INFINITY,
+        calm: 0,
+      };
     }
-    return { tier: state.tier, worse, better: 0 };
+    // A lone bad sample is noise: it neither downgrades nor breaks the calm.
+    return { ...state, worse, better: 0, sinceUp };
   }
   if (sample < state.tier) {
     const better = state.better + 1;
-    if (better >= TIER_UPGRADE_SAMPLES) {
-      return { tier: (state.tier - 1) as NetTier, worse: 0, better: 0 };
+    if (better >= state.upHold) {
+      return { ...state, tier: (state.tier - 1) as NetTier, worse: 0, better: 0, sinceUp: 0 };
     }
-    return { tier: state.tier, worse: 0, better };
+    return { ...state, worse: 0, better, sinceUp };
   }
-  return { tier: state.tier, worse: 0, better: 0 };
+  // Steady. Long enough at tier 0 and the relapse history is forgotten.
+  const calm = state.tier === 0 ? state.calm + 1 : 0;
+  const upHold = calm >= TIER_HOLD_RESET_SAMPLES ? TIER_UPGRADE_SAMPLES : state.upHold;
+  return { ...state, worse: 0, better: 0, sinceUp, calm, upHold };
 }
 
 // ─── Applying the tier to the send ceilings ────────────────────────────────
