@@ -851,7 +851,7 @@ export class SfuManager {
         // A failed pull renegotiation is (like a rejected pull, #250) the pulled
         // peers' problem, not our transport's: the SFU offer we tried to answer
         // described tracks that may have just died under a peer's own rebuild.
-        // Throwing here reached the op-chain fallback and rebuilt OUR whole
+        // Throwing here reached the op-chain failure path and rebuilt OUR whole
         // session — which changes our session id and forces every other member to
         // re-pull us, so one flaky peer's rebuild rippled a reconnect across the
         // group (the #250 cascade the per-track path already avoids, but the

@@ -69,7 +69,7 @@ export function sfuSessionError(resp: {
 // One transient HTTP failure (a blip mid-op, a lone 502) used to degrade the
 // whole group to mesh — the worst possible response to a struggling network
 // (n² streams). Retryable failures are retried with a short backoff inside
-// SfuManager.api(); only exhausted retries reach the fallback.
+// SfuManager.api(); only exhausted retries reach the rebuild (#254).
 
 export const SFU_API_MAX_ATTEMPTS = 3;
 
