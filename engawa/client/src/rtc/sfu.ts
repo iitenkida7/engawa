@@ -133,8 +133,8 @@ export class SfuManager {
   // is only checked when an op starts, so an op already mid-await when closeAll
   // ran — and every op queued before it — would carry on against the rebuilt
   // state after reopen(): it could plant a ghost PC, write a stale session, or
-  // fail on the closed PC and trip a spurious onFailed (→ instant mesh
-  // fallback during a rebuild). Each op records the generation it was queued
+  // fail on the closed PC and trip a spurious onFailed (→ a second rebuild
+  // stacked on the one in progress). Each op records the generation it was queued
   // under (`opGen` while it runs) and bails once that is no longer current.
   private generation = 0;
   private opGen = 0;
@@ -182,10 +182,6 @@ export class SfuManager {
   // True once we have (or are creating) a session — i.e. SFU is the active path.
   get active(): boolean {
     return this.pc !== null;
-  }
-
-  get peerCount(): number {
-    return new Set([...this.remoteTracks.values()].map((r) => r.userId)).size;
   }
 
   // ─── public API (mirrors WebRtcManager where it overlaps) ─────────────────
@@ -394,8 +390,8 @@ export class SfuManager {
         });
       } catch (err) {
         // Layer selection is a downlink optimization, not call-critical: a failed
-        // tweak must not tear the whole group down to mesh, so swallow it here
-        // rather than let it reach the op-chain fallback.
+        // tweak must not rebuild the whole SFU session, so swallow it here
+        // rather than let it reach the op-chain failure path.
         console.warn('[sfu] preferred layer update failed', err);
       }
     });
@@ -447,7 +443,7 @@ export class SfuManager {
   }
 
   // closeAll() latches `closed` so chainOp skips any still-queued ops while we
-  // tear the transport down (mesh fallback, or leaving the SFU group). But this
+  // tear the transport down (a rebuild, or leaving the SFU group). But this
   // manager is reused across mesh↔SFU transitions, so re-entering an SFU group
   // must clear that latch first — otherwise chainOp skips every push/pull, no
   // PC/session is ever recreated, and no media flows (issue #138: media stopped
@@ -539,11 +535,11 @@ export class SfuManager {
         }
         // A control-plane op failed for good (bad HTTP status after retries,
         // invalid JSON, renegotiation error, …). The SFU transport can no longer
-        // be trusted, so hand it to the App's failure path (one rebuild, then
-        // mesh — issue #186). The App's handler calls closeAll(), which sets
+        // be trusted, so hand it to the App's failure path, which rebuilds the
+        // session with backoff (issues #186, #254). The handler calls closeAll(), which sets
         // closed=true, so chainOp skips the rest of the queue and this can't
         // re-fire. The cosmetic layer-preference op swallows its own error (see
-        // setPreferredLayer) so a failed tweak never trips this fallback.
+        // setPreferredLayer) so a failed tweak never trips this rebuild.
         logNet('sfu-op-failed', { err: err instanceof Error ? err.message : String(err) });
         console.warn('[sfu] op failed', err);
         if (!this.closed) this.events.onFailed();
@@ -624,10 +620,10 @@ export class SfuManager {
   // response blind used to let error pages corrupt PC state silently. Transient
   // failures (network error, 5xx, 408/429, and 401 while a reconnect re-mints
   // the media token) are retried in place with a short backoff (issue #186), so
-  // one blip mid-op no longer degrades the whole group to mesh. Each attempt is
+  // one blip mid-op no longer rebuilds the whole SFU session. Each attempt is
   // bounded by SFU_API_TIMEOUT_MS so a request that never answers is treated as
   // a network error instead of stalling the op chain (issue #194). Throwing
-  // rejects the op, which the op-chain handler turns into the fallback (see enqueue).
+  // rejects the op, which the op-chain handler turns into a rebuild (see enqueue).
   private async api<T>(sessionPath: string, method: string, body: unknown): Promise<T> {
     let failure: number | 'network' = 'network';
     let detail = '';
@@ -742,7 +738,7 @@ export class SfuManager {
     // Layer on the per-kind priority / congestion-degradation policy (mic gets
     // top network priority; cam=balanced, screen=maintain-resolution). The
     // bitrate ceilings already went in via sendEncodings above. Best-effort: a
-    // setParameters failure must not fail the push and trip the mesh fallback.
+    // setParameters failure must not fail the push and trip a session rebuild.
     try {
       await tuneSfuSender(tx.sender, kind, track);
     } catch (err) {
@@ -891,7 +887,7 @@ export class SfuManager {
     // transceiver. Without it every remote cam/screen toggle (drop → re-pull under
     // a fresh mid) leaks a downlink subscription that keeps receiving media. This
     // is cleanup, not call-critical: swallow errors like setPreferredLayer so a
-    // failed close never trips the op-chain mesh fallback. force:true closes
+    // failed close never trips the op-chain rebuild. force:true closes
     // immediately without a renegotiation round-trip.
     const mid = entry.mid;
     // Captured before the await: after a closeAll mid-op this.pc may already be

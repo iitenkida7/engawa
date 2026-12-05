@@ -756,7 +756,7 @@ describe('SfuManager ops superseded by closeAll (issue #196)', () => {
     await published;
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
 
-    // The stale op bailed quietly: no spurious failure (→ instant mesh fallback).
+    // The stale op bailed quietly: no spurious failure (→ a stacked rebuild).
     expect(events.onFailed).not.toHaveBeenCalled();
     // Only the rebuilt session was announced; the stale one never leaked in.
     expect(events.onPublished).toHaveBeenCalledTimes(1);

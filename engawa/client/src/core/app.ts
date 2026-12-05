@@ -59,7 +59,6 @@ import {
   updateTierState,
 } from '@/rtc/netquality';
 import { type RtcConn, summarizeConnQuality } from '@/rtc/rtcstats';
-import { setPreferRedAudio } from '@/rtc/sdp';
 import { SFU_UPSTREAM_ID, SfuManager } from '@/rtc/sfu';
 import { localPublishRoute, partitionMembers } from '@/rtc/sfu-logic';
 import { SfuRecovery } from '@/rtc/sfu-recovery';
@@ -965,12 +964,10 @@ export class App {
     const { method, conns } = await this.collectRtcStats();
     if (conns.length === 0) {
       // Call over: reset the tier machine AND everything the tier drove, so
-      // nothing latches into the next call — RED-first audio would silently
-      // double the audio uplink forever, a lingering autoCamOff would switch
+      // nothing latches into the next call — a lingering autoCamOff would switch
       // the camera on unprompted hours later, and the self-preview dot would
       // keep advertising a long-gone bad link.
       this.netTierState = INITIAL_TIER_STATE;
-      setPreferRedAudio(false);
       this.autoCamOff = false;
       if (this.autoRecvAudioOnly) {
         this.autoRecvAudioOnly = false;
@@ -988,12 +985,7 @@ export class App {
     const prevTier = this.netTierState.tier;
     this.netTierState = updateTierState(this.netTierState, classifySample(q));
     const tier = this.netTierState.tier;
-    if (tier !== prevTier) {
-      logNet('net-tier', { from: prevTier, to: tier });
-      // Sustained loss → prefer redundant audio (Opus RED) on every SDP
-      // negotiated from now on: new peers, recovery rebuilds, renegotiations.
-      setPreferRedAudio(tier >= 2);
-    }
+    if (tier !== prevTier) logNet('net-tier', { from: prevTier, to: tier });
 
     // Receive side (#188): widen the jitter buffer to ride out measured jitter
     // (and shrink it back for latency when the link calms).
