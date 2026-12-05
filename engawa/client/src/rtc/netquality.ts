@@ -14,10 +14,10 @@
 
 import {
   type CamEncoding,
+  type ScreenEncoding,
   SFU_CAM_LAYERS,
   SFU_SCREEN_MAX_BITRATE,
   SFU_SCREEN_MAX_FRAMERATE,
-  type ScreenEncoding,
   type SimulcastLayer,
 } from '@/rtc/cam-bitrate';
 import type { QualitySample } from '@/rtc/rtcstats';

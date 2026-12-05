@@ -172,7 +172,10 @@ export class SfuManager {
   // camera's simulcast layers and the screen share's ceiling. Fresh publishes
   // take them via sendEncodingsFor; live senders via applySendCaps.
   private camLayers: SimulcastLayer[] = SFU_CAM_LAYERS;
-  private screenCap = { maxBitrate: SFU_SCREEN_MAX_BITRATE, maxFramerate: SFU_SCREEN_MAX_FRAMERATE };
+  private screenCap = {
+    maxBitrate: SFU_SCREEN_MAX_BITRATE,
+    maxFramerate: SFU_SCREEN_MAX_FRAMERATE,
+  };
   // The simulcast layer new camera pulls start on (see initialSfuCamRid); the
   // App sets it from the zone we stand in.
   private initialCamRid = SFU_CAM_DEFAULT_RID;
@@ -350,7 +353,10 @@ export class SfuManager {
   // simulcast layers and the screen share's ceiling. Every layer keeps running
   // (see sfuCamLayersForTier), so receivers never have to switch layers. Queued
   // on the op chain so it can't race a publish; best-effort, like the tuning.
-  setSendCaps(camLayers: SimulcastLayer[], screenCap: { maxBitrate: number; maxFramerate: number }) {
+  setSendCaps(
+    camLayers: SimulcastLayer[],
+    screenCap: { maxBitrate: number; maxFramerate: number },
+  ) {
     if (sameLayers(this.camLayers, camLayers) && sameCap(this.screenCap, screenCap)) return;
     this.camLayers = camLayers;
     this.screenCap = screenCap;

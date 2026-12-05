@@ -14,11 +14,11 @@ import {
   classifyUplink,
   INITIAL_TIER_STATE,
   type NetTier,
+  sfuCamLayersForTier,
+  sfuScreenCapForTier,
   TIER_DOWNGRADE_SAMPLES,
   TIER_UPGRADE_SAMPLES,
   type TierState,
-  sfuCamLayersForTier,
-  sfuScreenCapForTier,
   updateTierState,
 } from '@/rtc/netquality';
 import type { QualitySample } from '@/rtc/rtcstats';
@@ -156,7 +156,9 @@ describe('sfuScreenCapForTier', () => {
     expect(sfuScreenCapForTier(0).maxBitrate).toBe(SFU_SCREEN_MAX_BITRATE);
     const rates = ([0, 1, 2, 3] as NetTier[]).map((t) => sfuScreenCapForTier(t).maxBitrate);
     for (let i = 1; i < rates.length; i++) expect(rates[i]).toBeLessThan(rates[i - 1]);
-    expect(sfuScreenCapForTier(3).maxFramerate).toBeLessThanOrEqual(sfuScreenCapForTier(2).maxFramerate);
+    expect(sfuScreenCapForTier(3).maxFramerate).toBeLessThanOrEqual(
+      sfuScreenCapForTier(2).maxFramerate,
+    );
   });
 });
 

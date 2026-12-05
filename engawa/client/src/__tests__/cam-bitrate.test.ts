@@ -278,9 +278,7 @@ describe('computeSfuCamRid (issue #269)', () => {
   });
 
   it('drops every camera to the quarter layer in a hidden tab', () => {
-    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: true, downTier: 0 })).toBe(
-      'q',
-    );
+    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: true, downTier: 0 })).toBe('q');
   });
 
   it('caps every camera at the half layer at downlink tier 1', () => {
@@ -293,7 +291,11 @@ describe('computeSfuCamRid (issue #269)', () => {
     for (const downTier of [2, 3]) {
       expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: false, downTier })).toBe('q');
       expect(
-        computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: false, downTier, currentRid: 'f' }),
+        computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, {
+          pageHidden: false,
+          downTier,
+          currentRid: 'f',
+        }),
       ).toBe('q');
     }
   });

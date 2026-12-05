@@ -287,7 +287,9 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     view.tickStalls(performance.now(), 0);
     expect(isStalled('a')).toBe(true);
     expect(isStalled('a')).toBe(false);
-    expect(tileOf('a').querySelector<HTMLElement>('.panel-body')!.dataset.stallLabel).toBeUndefined();
+    expect(
+      tileOf('a').querySelector<HTMLElement>('.panel-body')!.dataset.stallLabel,
+    ).toBeUndefined();
   });
 
   it('labels a muted track as the peer not delivering, and clears on unmute', () => {

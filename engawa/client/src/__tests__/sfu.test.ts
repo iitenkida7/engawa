@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { resetIceCache } from '@/rtc/ice';
-import { SfuManager } from '@/rtc/sfu';
 import { sfuCamLayersForTier, sfuScreenCapForTier } from '@/rtc/netquality';
+import { SfuManager } from '@/rtc/sfu';
 import { SFU_API_TIMEOUT_MS, SFU_PULL_SLOW_RETRY_MS } from '@/rtc/sfu-logic';
 
 // A sender whose getParameters/setParameters round-trip so tuneSfuSender's
@@ -704,9 +704,7 @@ describe('SfuManager send caps by uplink tier (shrink, never stop)', () => {
     sfu.addLocalStream(makeStream('cam'), 'cam');
     await published;
     const encs = createdPcs[0].lastSender!._params().encodings as { maxBitrate?: number }[];
-    expect(encs.map((e) => e.maxBitrate)).toEqual(
-      sfuCamLayersForTier(2).map((l) => l.maxBitrate),
-    );
+    expect(encs.map((e) => e.maxBitrate)).toEqual(sfuCamLayersForTier(2).map((l) => l.maxBitrate));
   });
 
   it('caps the screen share and keeps it after the share tuning', async () => {
