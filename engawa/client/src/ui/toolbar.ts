@@ -67,7 +67,6 @@ export class ToolbarController {
   private getTranscribingPeerNames: () => string[];
   private getTranscripts: () => { id: number; label: string; shown: boolean }[];
   private onOpenTranscript: (id: number) => void;
-  private onUserCamToggle: () => void;
 
   // Face window while sharing (issue #318): the persisted per-feature toggle
   // (default off), the once-per-session hint, and
@@ -126,9 +125,6 @@ export class ToolbarController {
     // Transcripts kept in memory, for the caret list next to the button.
     getTranscripts: () => { id: number; label: string; shown: boolean }[];
     onOpenTranscript: (id: number) => void;
-    // Fired on a MANUAL camera-button toggle (not setCamEnabled), so the App's
-    // bandwidth automation (#185) can stand down when the user takes over.
-    onUserCamToggle: () => void;
   }) {
     this.media = opts.media;
     this.rtc = opts.rtc;
@@ -151,7 +147,6 @@ export class ToolbarController {
     this.getTranscribingPeerNames = opts.getTranscribingPeerNames;
     this.getTranscripts = opts.getTranscripts;
     this.onOpenTranscript = opts.onOpenTranscript;
-    this.onUserCamToggle = opts.onUserCamToggle;
 
     this.btnMic = document.getElementById('btn-mic') as HTMLButtonElement;
     this.btnCam = document.getElementById('btn-cam') as HTMLButtonElement;
@@ -221,7 +216,6 @@ export class ToolbarController {
   }
 
   async toggleCam() {
-    this.onUserCamToggle();
     const target = !this.media.camOn;
     this.setCamVisual(target);
     if (target) {
@@ -326,16 +320,6 @@ export class ToolbarController {
   private stopCam() {
     const old = this.media.disableCam();
     if (old) this.rtc.removeLocalStream(old);
-  }
-
-  // Programmatic camera toggle for the App's bandwidth automation (#185): the
-  // exact same flow as the button (peers' tiles clear via stream-meta, status
-  // broadcasts), minus the manual-toggle notification.
-  async setCamEnabled(on: boolean) {
-    if (on === this.media.camOn) return;
-    if (on) await this.startCam();
-    else this.stopCam();
-    this.broadcastStatus();
   }
 
   // Turn off every local media capture at once (mic, cam, screen). Used when

@@ -5,6 +5,8 @@ import {
   SFU_CAM_DEFAULT_RID,
   SFU_CAM_LAYERS,
   SFU_SCREEN_MAX_BITRATE,
+  SFU_SCREEN_MAX_FRAMERATE,
+  type SimulcastLayer,
   sfuCamSimulcast,
 } from '@/rtc/cam-bitrate';
 import { fetchIceServers } from '@/rtc/ice';
@@ -166,11 +168,11 @@ export class SfuManager {
   // Receiver jitter-buffer target (issue #188); see WebRtcManager's counterpart.
   private jitterTargetMs = JITTER_BUFFER_TARGET_MS;
 
-  // While true, video (cam/screen) tracks are neither pulled nor kept — only
-  // mic audio flows downlink (issue #188: audio-only receive on a starved
-  // downlink). Existing video pulls are dropped on entry; on exit the App
-  // re-feeds the cached directories to re-pull.
-  private videoPullPaused = false;
+  // What we send under the current uplink tier (netquality's SFU ladder): the
+  // camera's simulcast layers and the screen share's ceiling. Fresh publishes
+  // take them via sendEncodingsFor; live senders via applySendCaps.
+  private camLayers: SimulcastLayer[] = SFU_CAM_LAYERS;
+  private screenCap = { maxBitrate: SFU_SCREEN_MAX_BITRATE, maxFramerate: SFU_SCREEN_MAX_FRAMERATE };
   // The simulcast layer new camera pulls start on (see initialSfuCamRid); the
   // App sets it from the zone we stand in.
   private initialCamRid = SFU_CAM_DEFAULT_RID;
@@ -282,12 +284,7 @@ export class SfuManager {
         }
       }
       this.peerSessions.set(userId, dir.sessionId);
-      // Audio-only receive: reconcile against the mic subset so video tracks
-      // are treated as absent (existing ones drop, new ones aren't pulled).
-      const desired = this.videoPullPaused
-        ? dir.tracks.filter((t) => t.kind === 'mic')
-        : dir.tracks;
-      const r = reconcilePeerTracks(userId, desired, this.remoteTracks.keys());
+      const r = reconcilePeerTracks(userId, dir.tracks, this.remoteTracks.keys());
       for (const t of r.toPull) toPull.push({ userId, sessionId: dir.sessionId, ...t });
       toDrop.push(...r.toDrop);
     }
@@ -345,21 +342,21 @@ export class SfuManager {
     });
   }
 
-  // Pause / resume video pulling (issue #188). Pausing drops every non-mic
-  // remote track immediately (freeing the downlink); resuming only clears the
-  // flag — the App re-feeds the cached peer directories to re-pull video.
   setInitialCamRid(rid: string) {
     this.initialCamRid = rid;
   }
 
-  setVideoPullPaused(paused: boolean) {
-    if (this.videoPullPaused === paused) return;
-    this.videoPullPaused = paused;
-    if (!paused) return;
+  // Shrink (or restore) what we send for a new uplink tier: the camera's
+  // simulcast layers and the screen share's ceiling. Every layer keeps running
+  // (see sfuCamLayersForTier), so receivers never have to switch layers. Queued
+  // on the op chain so it can't race a publish; best-effort, like the tuning.
+  setSendCaps(camLayers: SimulcastLayer[], screenCap: { maxBitrate: number; maxFramerate: number }) {
+    if (sameLayers(this.camLayers, camLayers) && sameCap(this.screenCap, screenCap)) return;
+    this.camLayers = camLayers;
+    this.screenCap = screenCap;
+    if (!this.pc) return;
     this.enqueue(async () => {
-      for (const key of [...this.remoteTracks.keys()]) {
-        if (this.remoteTracks.get(key)!.kind !== 'mic') await this.dropRemote(key);
-      }
+      for (const lt of this.localTracks.values()) await this.applySendCaps(lt.sender, lt.kind);
     });
   }
 
@@ -671,14 +668,14 @@ export class SfuManager {
 
   private sendEncodingsFor(kind: StreamKind): RTCRtpEncodingParameters[] {
     if (kind === 'cam') {
-      return SFU_CAM_LAYERS.map((l) => ({
+      return this.camLayers.map((l) => ({
         rid: l.rid,
         scaleResolutionDownBy: l.scaleResolutionDownBy,
         maxBitrate: l.maxBitrate,
         maxFramerate: l.maxFramerate,
       }));
     }
-    if (kind === 'screen') return [{ maxBitrate: SFU_SCREEN_MAX_BITRATE }];
+    if (kind === 'screen') return [{ maxBitrate: this.screenCap.maxBitrate }];
     return [{ maxBitrate: MIC_BITRATE }];
   }
 
@@ -707,6 +704,8 @@ export class SfuManager {
       } catch (err) {
         console.warn('[sfu] sender tune failed', err);
       }
+      // The reused sender still carries the caps of whenever it last sent.
+      await this.applySendCaps(existing.sender, kind);
       this.announcePublished();
       return;
     }
@@ -748,7 +747,35 @@ export class SfuManager {
     } catch (err) {
       console.warn('[sfu] sender tune failed', err);
     }
+    // The tuning resets the share's framerate to its ceiling: re-apply the tier.
+    await this.applySendCaps(tx.sender, kind);
     this.announcePublished();
+  }
+
+  // Write the current uplink-tier caps onto one live sender (camera layers by
+  // rid, the share's single encoding). Best-effort like tuneSfuSender: a failed
+  // setParameters only leaves the previous caps in place, never fails the op.
+  private async applySendCaps(sender: RTCRtpSender, kind: StreamKind) {
+    if (kind === 'mic') return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) return;
+      if (kind === 'cam') {
+        for (const enc of params.encodings) {
+          const layer = this.camLayers.find((l) => l.rid === enc.rid);
+          if (!layer) continue;
+          enc.scaleResolutionDownBy = layer.scaleResolutionDownBy;
+          enc.maxBitrate = layer.maxBitrate;
+          enc.maxFramerate = layer.maxFramerate;
+        }
+      } else {
+        params.encodings[0].maxBitrate = this.screenCap.maxBitrate;
+        params.encodings[0].maxFramerate = this.screenCap.maxFramerate;
+      }
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn('[sfu] send caps failed', err);
+    }
   }
 
   private async unpublishStream(streamId: string) {
@@ -944,4 +971,24 @@ export class SfuManager {
       .map((l) => ({ kind: l.kind, trackName: l.trackName }));
     this.events.onPublished(this.sessionId, tracks);
   }
+}
+
+function sameLayers(a: SimulcastLayer[], b: SimulcastLayer[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (l, i) =>
+        l.rid === b[i].rid &&
+        l.maxBitrate === b[i].maxBitrate &&
+        l.maxFramerate === b[i].maxFramerate &&
+        l.scaleResolutionDownBy === b[i].scaleResolutionDownBy,
+    )
+  );
+}
+
+function sameCap(
+  a: { maxBitrate: number; maxFramerate: number },
+  b: { maxBitrate: number; maxFramerate: number },
+): boolean {
+  return a.maxBitrate === b.maxBitrate && a.maxFramerate === b.maxFramerate;
 }

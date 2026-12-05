@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { resetIceCache } from '@/rtc/ice';
 import { SfuManager } from '@/rtc/sfu';
+import { sfuCamLayersForTier, sfuScreenCapForTier } from '@/rtc/netquality';
 import { SFU_API_TIMEOUT_MS, SFU_PULL_SLOW_RETRY_MS } from '@/rtc/sfu-logic';
 
 // A sender whose getParameters/setParameters round-trip so tuneSfuSender's
 // priority / degradationPreference writes can be observed (issue #146). Each
 // addTransceiver call returns a fresh one; the last is captured per test.
-function makeFakeSender() {
+function makeFakeSender(encodings: Record<string, unknown>[] = [{}]) {
   const params: {
     encodings: Record<string, unknown>[];
     degradationPreference?: string;
-  } = { encodings: [{}] };
+  } = { encodings: encodings.map((e) => ({ ...e })) };
   const replaced: (MediaStreamTrack | null)[] = [];
   return {
     replaceTrack: async (t: MediaStreamTrack | null) => {
@@ -58,10 +59,10 @@ class FakeRTCPeerConnection {
       track: { id: trackId, addEventListener() {} },
     });
   }
-  addTransceiver() {
+  addTransceiver(_track: unknown, init?: { sendEncodings?: Record<string, unknown>[] }) {
     this.assertOpen();
     this.transceiverCount++;
-    const sender = makeFakeSender();
+    const sender = makeFakeSender(init?.sendEncodings);
     this.lastSender = sender;
     return { mid: '0', sender };
   }
@@ -663,51 +664,64 @@ describe('SfuManager peer session change keeps the tile up (no group-wide blink)
   });
 });
 
-describe('SfuManager video-pull pause (issue #188)', () => {
-  it('pausing drops pulled video, keeps mic, and blocks new video pulls', async () => {
-    const { events } = makeEvents();
+describe('SfuManager send caps by uplink tier (shrink, never stop)', () => {
+  it('shrinks every live camera layer in place — no new transceiver, no repush', async () => {
+    const { events, waitPublish } = makeEvents();
     const sfu = new SfuManager(events);
+    const published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const pc = createdPcs[0];
+    fetchMock.mockClear();
 
-    sfu.setPeerTracks('peer-1', 'sess-A', [
-      { kind: 'mic', trackName: 'mic' },
-      { kind: 'cam', trackName: 'cam' },
-    ]);
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
-    const pullsBefore = fetchMock.mock.calls.filter((c) =>
-      String(c[0]).includes('/tracks/new'),
-    ).length;
-    expect(pullsBefore).toBe(2);
+    sfu.setSendCaps(sfuCamLayersForTier(3, true), sfuScreenCapForTier(3));
+    await settle();
 
-    sfu.setVideoPullPaused(true);
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
-    const closes = fetchMock.mock.calls.filter((c) =>
-      String(c[0]).includes('/tracks/close'),
-    ).length;
-    expect(closes).toBe(1); // the cam pull was closed, the mic kept
-
-    // A directory update while paused must not pull video again.
-    sfu.setPeerTracks('peer-1', 'sess-A', [
-      { kind: 'mic', trackName: 'mic' },
-      { kind: 'cam', trackName: 'cam' },
-    ]);
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
-    const pullsWhilePaused = fetchMock.mock.calls.filter((c) =>
-      String(c[0]).includes('/tracks/new'),
-    ).length;
-    expect(pullsWhilePaused).toBe(2);
-
-    // Resume + re-feed (the App re-feeds cached directories): video re-pulls.
-    sfu.setVideoPullPaused(false);
-    sfu.setPeerTracks('peer-1', 'sess-A', [
-      { kind: 'mic', trackName: 'mic' },
-      { kind: 'cam', trackName: 'cam' },
-    ]);
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
-    const pullsAfterResume = fetchMock.mock.calls.filter((c) =>
-      String(c[0]).includes('/tracks/new'),
-    ).length;
-    expect(pullsAfterResume).toBe(3);
+    const encs = pc.lastSender!._params().encodings as {
+      rid?: string;
+      maxBitrate?: number;
+      maxFramerate?: number;
+      scaleResolutionDownBy?: number;
+      active?: boolean;
+    }[];
+    // All three rids are still there and still sending, just small.
+    expect(encs.map((e) => e.rid)).toEqual(['f', 'h', 'q']);
+    for (const e of encs) {
+      expect(e.active).not.toBe(false);
+      expect(e.maxBitrate).toBe(20_000);
+      expect(e.scaleResolutionDownBy).toBe(4);
+    }
+    expect(pc.transceiverCount).toBe(1);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/tracks/new'))).toBe(false);
     expect(events.onFailed).not.toHaveBeenCalled();
+  });
+
+  it('a camera published while the uplink is bad starts on the shrunk layers', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setSendCaps(sfuCamLayersForTier(2), sfuScreenCapForTier(2));
+    const published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const encs = createdPcs[0].lastSender!._params().encodings as { maxBitrate?: number }[];
+    expect(encs.map((e) => e.maxBitrate)).toEqual(
+      sfuCamLayersForTier(2).map((l) => l.maxBitrate),
+    );
+  });
+
+  it('caps the screen share and keeps it after the share tuning', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    sfu.setSendCaps(sfuCamLayersForTier(3), sfuScreenCapForTier(3));
+    const published = waitPublish();
+    sfu.addLocalStream(makeStream('screen', '', { width: 1920, height: 1080 }), 'screen');
+    await published;
+    const enc = createdPcs[0].lastSender!._params().encodings[0] as {
+      maxBitrate?: number;
+      maxFramerate?: number;
+    };
+    expect(enc.maxBitrate).toBe(sfuScreenCapForTier(3).maxBitrate);
+    expect(enc.maxFramerate).toBe(sfuScreenCapForTier(3).maxFramerate);
   });
 });
 

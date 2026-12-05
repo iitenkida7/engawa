@@ -303,11 +303,12 @@ export function computePreferredRidHysteretic(tileWidthPx: number, currentRid: s
 
 // Pure: the layer an SFU receiver requests for one remote camera. Video nobody
 // is watching — a backgrounded tab, or a tile that isn't on screen (width 0) —
-// takes the quarter layer; a congested downlink (#188) caps it at half;
-// otherwise the rendered tile width decides (#78). Issue #269.
+// takes the quarter layer; otherwise the rendered tile width decides (#78),
+// capped by our downlink tier: tier 1 at half, tier 2+ at quarter. Video is
+// never dropped for bandwidth — the quarter layer is the floor. Issue #269.
 export function computeSfuCamRid(
   tileWidthPx: number,
-  opts: { pageHidden: boolean; congested: boolean; currentRid?: string },
+  opts: { pageHidden: boolean; downTier: number; currentRid?: string },
 ): string {
   if (opts.pageHidden) return SFU_CAM_QUARTER_RID;
   // Hysteresis keeps a tile on its current layer until the width clears the far
@@ -318,7 +319,9 @@ export function computeSfuCamRid(
     opts.currentRid === undefined
       ? computePreferredRid(tileWidthPx)
       : computePreferredRidHysteretic(tileWidthPx, opts.currentRid);
-  return opts.congested && rid === SFU_CAM_DEFAULT_RID ? SFU_CAM_HALF_RID : rid;
+  if (opts.downTier >= 2) return SFU_CAM_QUARTER_RID;
+  if (opts.downTier === 1 && rid === SFU_CAM_DEFAULT_RID) return SFU_CAM_HALF_RID;
+  return rid;
 }
 
 // Cloudflare Realtime simulcast pull policy for a remote camera (issue #269).

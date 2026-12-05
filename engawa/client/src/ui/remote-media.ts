@@ -27,7 +27,6 @@ import {
   type StallReason,
   type StallState,
   stalledRecently,
-  stallLabelKey,
   updateStallState,
 } from '@/ui/video-stall';
 import type { PlayerState } from '@/world/player';
@@ -38,8 +37,6 @@ type RemoteTile = {
   placeholder: HTMLDivElement;
   // The camera-off circle: the peer's profile picture, or their initials.
   avatarEl: HTMLSpanElement;
-  // The one-line note under the initials when the tile has no video (#312).
-  reason: HTMLSpanElement;
   label: HTMLSpanElement;
   camStreamId?: string;
   hasCam: boolean;
@@ -58,7 +55,7 @@ type RemoteTile = {
   // tile stalling moments later can be blamed on our side instead.
   netStallAt: number | null;
   stallState: StallState;
-  // The reason currently rendered, so applyStall stays a no-op per tick.
+  // The reason last logged, so applyStall stays a no-op per tick.
   shownStall: StallReason | null;
   frameWatch?: AbortController;
 };
@@ -175,9 +172,6 @@ export class RemoteMediaView {
   // True while the SFU transport is being rebuilt (issue #254): remote panels
   // stay up, frozen, under a "reconnecting" overlay until the re-pull lands.
   private reconnecting = false;
-  // True while we are not pulling remote video (tier 3 on a starved downlink,
-  // #188): video-less tiles say so instead of looking like a camera-off (#312).
-  private recvVideoPaused = false;
 
   // Layout modes, the maximized window and the immersive meeting view.
   private layout: MediaLayout;
@@ -421,33 +415,14 @@ export class RemoteMediaView {
     }
   }
 
+  // A stall is logged for the diagnosis report but never drawn over the tile:
+  // a frozen picture already says enough, and a dark "not arriving" overlay
+  // made every hiccup feel like the call had broken. The video is never cut
+  // for bandwidth either (the ladder only shrinks it), so the last frame stays.
   private applyStall(userId: string, tile: RemoteTile, reason: StallReason | null) {
     if (tile.shownStall === reason) return;
     tile.shownStall = reason;
     logNet('video-stall', { peer: userId, reason });
-    const body = tile.placeholder.parentElement;
-    if (body) body.dataset.stallLabel = reason ? t(stallLabelKey(reason)) : '';
-    tile.container.classList.toggle('stalled', reason !== null);
-  }
-
-  // The reason on a video-less tile (#312): their camera was paused by their
-  // network ladder, or we stopped pulling video to save our own bandwidth.
-  // Blank when the camera is simply off.
-  refreshTileReason(userId: string) {
-    const tile = this.remoteTiles.get(userId);
-    if (!tile) return;
-    const p = this.players.get(userId);
-    let text = '';
-    if (p?.camAutoOff) text = t('media.peerCamAutoOff');
-    else if (this.recvVideoPaused && p?.isVideoOn) text = t('media.recvVideoPaused');
-    tile.reason.textContent = text;
-  }
-
-  // Whether we are (manually or automatically) not pulling remote video.
-  setRecvVideoPaused(paused: boolean) {
-    if (this.recvVideoPaused === paused) return;
-    this.recvVideoPaused = paused;
-    for (const userId of this.remoteTiles.keys()) this.refreshTileReason(userId);
   }
 
   detachRemoteStream(userId: string, streamId: string) {
@@ -494,7 +469,6 @@ export class RemoteMediaView {
       if (this.remoteAudios.has(userId) || this.conversationMembers.has(userId)) {
         tile.video.style.display = 'none';
         tile.placeholder.style.display = '';
-        this.refreshTileReason(userId);
       } else {
         tile.container.remove();
         this.remoteTiles.delete(userId);
@@ -647,21 +621,17 @@ export class RemoteMediaView {
     const nameEl = document.createElement('span');
     nameEl.className = 'no-video-name';
     nameEl.textContent = name;
-    const reason = document.createElement('span');
-    reason.className = 'no-video-reason';
-    placeholder.append(avatarEl, nameEl, reason);
+    placeholder.append(avatarEl, nameEl);
     body.appendChild(placeholder);
 
     // Position/size come from reflowLayout (called by the caller right after);
-    // the tile just needs to be in the DOM to be laid out. The tile registers
-    // itself so the reason note can read the peer's state right away.
+    // the tile just needs to be in the DOM to be laid out.
     this.remoteVideosEl.appendChild(container);
     const tile: RemoteTile = {
       container,
       video,
       placeholder,
       avatarEl,
-      reason,
       label,
       hasCam: false,
       gain: PEER_GAIN_DEFAULT,
@@ -673,7 +643,6 @@ export class RemoteMediaView {
       shownStall: null,
     };
     this.remoteTiles.set(userId, tile);
-    this.refreshTileReason(userId);
     return tile;
   }
 

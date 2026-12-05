@@ -1,17 +1,25 @@
 // Network-tier classification and the audio-first degradation ladder (issue
 // #185). Pure: the App samples QualitySample every 5s (netlog cadence), folds
-// it through updateTierState (hysteresis so one bad sample doesn't flap the
-// picture), and applies the tier to the existing cam/screen send ceilings.
+// the uplink and downlink readings through their own updateTierState
+// (hysteresis so one bad sample doesn't flap the picture), and applies the
+// uplink tier to what we send and the downlink tier to what we receive.
 //
-// Policy: voice is the last thing to give. Under pressure the ladder sheds, in
-// order, video bitrate → resolution/framerate → the camera itself (the App
-// auto-pauses it at tier 3 and auto-resumes on recovery). The mic ceiling is
-// never touched here — mesh senders already carry priority 'high' so the
-// browser starves video first within each connection; this ladder is what
-// protects audio ACROSS connections, which no per-PC priority can do (each
-// mesh peer is its own PeerConnection with its own congestion controller).
+// Policy: voice is the last thing to give, and video is never switched off —
+// under pressure the ladder sheds video bitrate, then resolution/framerate,
+// down to a small, slow picture that keeps moving. The mic ceiling is never
+// touched here — senders already carry priority 'high' so the browser starves
+// video first within each connection; this ladder is what protects audio
+// ACROSS connections, which no per-PC priority can do (each mesh peer is its
+// own PeerConnection with its own congestion controller).
 
-import type { CamEncoding, ScreenEncoding } from '@/rtc/cam-bitrate';
+import {
+  type CamEncoding,
+  SFU_CAM_LAYERS,
+  SFU_SCREEN_MAX_BITRATE,
+  SFU_SCREEN_MAX_FRAMERATE,
+  type ScreenEncoding,
+  type SimulcastLayer,
+} from '@/rtc/cam-bitrate';
 import type { QualitySample } from '@/rtc/rtcstats';
 
 // 0 = good, 1 = fair (mild pressure), 2 = poor (real congestion), 3 = bad
@@ -36,26 +44,47 @@ const AVAIL_TIER_KBPS = [900, 500, 250] as const; // < → tier 1 / 2 / 3
 // ignored and loss/RTT carry the classification alone.
 export const AVAIL_SIGNAL_MIN_SEND_KBPS = 200;
 
-// Pure: the tier one sample classifies to, taking the worst of the signals.
-export function classifySample(s: QualitySample): NetTier {
-  const loss = Math.max(s.sendLossPct ?? 0, s.recvLossPct ?? 0);
-  const rtt = s.rttMs ?? 0;
-  let tier = 0;
-  for (let i = 0; i < 3; i++) {
-    if (loss >= LOSS_TIER_PCT[i] || rtt >= RTT_TIER_MS[i]) tier = i + 1;
-  }
+// Pure: the tier of our UPLINK — what decides how hard we shrink what we send.
+// Send-side loss and the uplink bandwidth estimate are ours alone; RTT is the
+// round trip, so it counts on both sides.
+export function classifyUplink(s: QualitySample): NetTier {
+  let tier = tierFromLossRtt(s.sendLossPct, s.rttMs);
   if (s.availableOutgoingKbps !== undefined && s.sendKbps >= AVAIL_SIGNAL_MIN_SEND_KBPS) {
     for (let i = 0; i < 3; i++) {
       if (s.availableOutgoingKbps < AVAIL_TIER_KBPS[i]) tier = Math.max(tier, i + 1);
     }
   }
-  // CPU-bound encoder (#261): the machine is overloaded (e.g. decoding many camera
-  // tiles in a big call), so shed load — floor at tier 2, which forces the low
-  // receive layer (lighter decode) and throttles our own send. Everyone stays
-  // visible; a device that's *also* network-starved (loss/RTT) still escalates to
-  // tier 3 (auto camera-off + audio-only receive) through the signals above.
-  if (s.cpuLimited) tier = Math.max(tier, 2);
-  return tier as NetTier;
+  return withCpuFloor(tier, s);
+}
+
+// Pure: the tier of our DOWNLINK — what decides which layer we ask the SFU for.
+// A bad uplink alone must not lower what we receive (it would not free a byte
+// of our upload), and a bad downlink alone must not shrink what we send.
+export function classifyDownlink(s: QualitySample): NetTier {
+  return withCpuFloor(tierFromLossRtt(s.recvLossPct, s.rttMs), s);
+}
+
+// Pure: the overall tier of one sample, the worse of the two directions — what
+// the quality dots and the diagnosis show.
+export function classifySample(s: QualitySample): NetTier {
+  return Math.max(classifyUplink(s), classifyDownlink(s)) as NetTier;
+}
+
+function tierFromLossRtt(lossPct: number | undefined, rttMs: number | undefined): number {
+  const loss = lossPct ?? 0;
+  const rtt = rttMs ?? 0;
+  let tier = 0;
+  for (let i = 0; i < 3; i++) {
+    if (loss >= LOSS_TIER_PCT[i] || rtt >= RTT_TIER_MS[i]) tier = i + 1;
+  }
+  return tier;
+}
+
+// CPU-bound encoder (#261): the machine is overloaded (e.g. decoding many camera
+// tiles in a big call), so shed load in both directions — floor at tier 2, which
+// takes the low receive layer (lighter decode) and shrinks our own send.
+function withCpuFloor(tier: number, s: QualitySample): NetTier {
+  return (s.cpuLimited ? Math.max(tier, 2) : tier) as NetTier;
 }
 
 // Hysteresis: downgrade after 2 consecutive worse samples (~10s — fast, the
@@ -104,8 +133,7 @@ export function updateTierState(state: TierState, sample: NetTier): TierState {
 // ever tightens — a bad network must never raise a ceiling the group policy
 // lowered.
 
-// Camera floor while tier 3 is (briefly) still sending, before the App's
-// auto-pause lands: barely-moving thumbnail, but voice keeps its headroom.
+// Mesh camera floor at tier 3: a small, slow picture, but voice keeps its headroom.
 const CAM_TIER3: CamEncoding = { maxBitrate: 80_000, maxFramerate: 8, scaleResolutionDownBy: 2 };
 
 export function applyNetTierToCam(base: CamEncoding, tier: NetTier): CamEncoding {
@@ -150,5 +178,75 @@ export function applyNetTierToScreen(base: ScreenEncoding, tier: NetTier): Scree
         maxFramerate: Math.min(base.maxFramerate, 5),
         maxLongEdge: Math.min(base.maxLongEdge, 1280),
       };
+  }
+}
+
+// ─── The SFU send ladder (uplink tier) ─────────────────────────────────────
+// The SFU path publishes one simulcast upstream, so the uplink tier shrinks
+// the layers themselves. Every layer keeps running at every tier — a layer
+// that stopped would leave each receiver pulling it frozen until the SFU
+// noticed and moved them to another one (plus a keyframe wait) — so the
+// layers only get smaller, never go away: receivers stay on the rid they
+// asked for and simply get a smaller picture. Tier 3 has a deeper second step
+// for a link that stays that bad. Roughly 700 → 500 → 240 → 90 → 60 kbps.
+type LayerCap = Pick<SimulcastLayer, 'scaleResolutionDownBy' | 'maxBitrate' | 'maxFramerate'>;
+
+const SFU_CAM_TIER_CAPS: Record<'t1' | 't2' | 't3' | 't3deep', Record<string, LayerCap>> = {
+  t1: {
+    f: { scaleResolutionDownBy: 1, maxBitrate: 300_000, maxFramerate: 15 },
+    h: { scaleResolutionDownBy: 2, maxBitrate: 150_000, maxFramerate: 15 },
+    q: { scaleResolutionDownBy: 4, maxBitrate: 50_000, maxFramerate: 15 },
+  },
+  t2: {
+    f: { scaleResolutionDownBy: 2, maxBitrate: 100_000, maxFramerate: 15 },
+    h: { scaleResolutionDownBy: 2, maxBitrate: 100_000, maxFramerate: 15 },
+    q: { scaleResolutionDownBy: 4, maxBitrate: 40_000, maxFramerate: 15 },
+  },
+  t3: {
+    f: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
+    h: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
+    q: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
+  },
+  t3deep: {
+    f: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
+    h: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
+    q: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
+  },
+};
+
+// Samples (~5s each) tier 3 must hold before the deeper step below.
+export const TIER3_DEEP_SAMPLES = 2;
+
+// Pure: the SFU camera simulcast layers for an uplink tier. `deep` is the
+// second tier-3 step (the App sets it once tier 3 has held for a while). Same
+// rids, same order as SFU_CAM_LAYERS; each value only ever tightens.
+export function sfuCamLayersForTier(tier: NetTier, deep = false): SimulcastLayer[] {
+  if (tier === 0) return SFU_CAM_LAYERS;
+  const caps = SFU_CAM_TIER_CAPS[tier === 3 ? (deep ? 't3deep' : 't3') : tier === 2 ? 't2' : 't1'];
+  return SFU_CAM_LAYERS.map((l) => {
+    const c = caps[l.rid];
+    return {
+      rid: l.rid,
+      scaleResolutionDownBy: Math.max(l.scaleResolutionDownBy, c.scaleResolutionDownBy),
+      maxBitrate: Math.min(l.maxBitrate, c.maxBitrate),
+      maxFramerate: Math.min(l.maxFramerate, c.maxFramerate),
+    };
+  });
+}
+
+// Pure: the SFU screen-share bitrate / framerate ceiling for an uplink tier
+// (the same steps the mesh takes, applyNetTierToScreen). Resolution stays — a
+// share is text, so it sheds framerate first.
+export function sfuScreenCapForTier(tier: NetTier): { maxBitrate: number; maxFramerate: number } {
+  const base = { maxBitrate: SFU_SCREEN_MAX_BITRATE, maxFramerate: SFU_SCREEN_MAX_FRAMERATE };
+  switch (tier) {
+    case 0:
+      return base;
+    case 1:
+      return { ...base, maxBitrate: Math.round(base.maxBitrate * 0.7) };
+    case 2:
+      return { maxBitrate: 800_000, maxFramerate: Math.min(base.maxFramerate, 8) };
+    case 3:
+      return { maxBitrate: 500_000, maxFramerate: Math.min(base.maxFramerate, 5) };
   }
 }
