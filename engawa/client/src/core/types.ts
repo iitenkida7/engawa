@@ -29,6 +29,10 @@ export type SfuTrack = { kind: StreamKind; trackName: string };
 
 export type PlayerStatus = 'online' | 'away';
 
+// Why a knock was declined (a preset reply to "can we talk?"). A short code, not
+// text: the receiver renders it in their own language. Mirrors server/src/types.ts.
+export type BusyReason = 'call' | 'meeting' | 'busy';
+
 // The payload of an `annotate` message (both directions); see the server's
 // normalizeAnnotation for the bounds it enforces.
 export type AnnotateBody = {
@@ -100,7 +104,7 @@ export type ClientMessage =
   | { type: 'rtc-restart'; to: string }
   // A knock (call request) and its accept/decline reply, both relayed 1:1.
   | { type: 'knock'; to: string }
-  | { type: 'knock-reply'; to: string; accept: boolean }
+  | { type: 'knock-reply'; to: string; accept: boolean; reason?: BusyReason }
   // An emoji reaction, broadcast to the whole workspace (whitelist-validated)
   // and rendered as a short-lived bubble above the sender's avatar.
   | { type: 'reaction'; emoji: string }
@@ -176,7 +180,7 @@ export type ServerMessage =
   | { type: 'rtc-restart'; from: string }
   // An incoming knock, and the reply to a knock we sent.
   | { type: 'knock'; from: string; name: string }
-  | { type: 'knock-reply'; from: string; name: string; accept: boolean }
+  | { type: 'knock-reply'; from: string; name: string; accept: boolean; reason?: BusyReason }
   // An emoji reaction from a workspace peer (from === self for our own echo),
   // shown floating above that user's avatar.
   | { type: 'reaction'; userId: string; emoji: string }

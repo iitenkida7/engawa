@@ -11,6 +11,7 @@ import {
   isValidStreamMetaKind,
   normalizeAnnotation,
   normalizeBool,
+  normalizeBusyReason,
   normalizeClientId,
   normalizeName,
   normalizeOccludedIds,
@@ -817,6 +818,8 @@ export function createWebSocketHandler(
             from: ws.data.userId,
             name: ws.data.name,
             accept: !!msg.accept,
+            // Only a decline carries a reason; unknown values are dropped.
+            ...(msg.accept ? {} : { reason: normalizeBusyReason(msg.reason) }),
           });
           break;
         }
