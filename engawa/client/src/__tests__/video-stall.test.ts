@@ -286,7 +286,7 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     setMuted(true);
     view.tickStalls(performance.now(), 0);
     expect(isStalled('a')).toBe(true);
-    expect(isStalled('a')).toBe(false);
+    expect(tileOf('a').classList.contains('stalled')).toBe(false);
     expect(
       tileOf('a').querySelector<HTMLElement>('.panel-body')!.dataset.stallLabel,
     ).toBeUndefined();
@@ -298,7 +298,7 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     // Whole milliseconds. The label clears on now - clearingSince >=
     // STALL_CLEAR_MS, and off a fractional clock that sum rounds an ulp short
     // (549.1787919999999 + 1500 - 549.1787919999999 = 1499.9999999999998),
-    // leaving the overlay up on roughly one run in twenty.
+    // leaving the stall logged on roughly one run in twenty.
     const now = Math.ceil(performance.now());
     view.tickStalls(now, 0);
     expect(isStalled('a')).toBe(false);
@@ -308,7 +308,7 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     expect(isStalled('a')).toBe(true);
     expect(stallLabel('a')).toBe('peer-network');
 
-    // Unmuting does not drop the overlay straight away: frames have to keep
+    // Unmuting does not clear the stall straight away: frames have to keep
     // coming for STALL_CLEAR_MS, or a flapping track blinks the label.
     setMuted(false);
     view.tickStalls(now + 200, 0);
@@ -402,7 +402,7 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
       view.tickStalls(back + STALL_CLEAR_MS, 0);
       expect(isStalled('a')).toBe(false);
 
-      // Detaching the camera stops watching and drops the overlay.
+      // Detaching the camera stops watching and clears the stall.
       view.setConversationMembers(['a']);
       view.detachRemoteStream('a', 'cam-a');
       frames.frame();
@@ -413,7 +413,7 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     }
   });
 
-  it('keeps the overlay off while the tab is hidden', () => {
+  it('logs no stall while the tab is hidden', () => {
     const { stream, setMuted } = makeCamStream('cam-a');
     view.attachRemoteStream('a', stream, 'cam');
     setMuted(true);

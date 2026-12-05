@@ -45,8 +45,8 @@ type RemoteTile = {
   gain: number;
   // Stall tracking for the live camera (#312): performance.now() of the last
   // rendered frame (+grace right after attach), whether the receive track is
-  // muted (no RTP), when we last requested another SFU layer, the overlay's
-  // hysteresis state (reason on show + how long frames have been back), and
+  // muted (no RTP), when we last requested another SFU layer, the logged
+  // stall's hysteresis state (reason on show + how long frames have been back), and
   // the watcher's abort handle.
   lastFrameAt: number;
   trackMuted: boolean;

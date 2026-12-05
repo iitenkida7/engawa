@@ -197,7 +197,7 @@ describe('updateTierState', () => {
 
   it('walks down one tier at a time even when the link collapses (#273)', () => {
     // A link that classifies straight to tier 3 still has to pass through the
-    // 600kbps and 120kbps rungs before the camera auto-off at tier 3.
+    // 600kbps and 120kbps rungs before the smallest ceiling at tier 3.
     const step = Array(TIER_DOWNGRADE_SAMPLES).fill(3) as NetTier[];
     let s = runSamples(INITIAL_TIER_STATE, step);
     expect(s.tier).toBe(1);
@@ -207,9 +207,9 @@ describe('updateTierState', () => {
     expect(s.tier).toBe(3);
   });
 
-  it('a recovery mid-collapse stops the descent before the camera is pulled', () => {
+  it('a recovery mid-collapse stops the descent before the smallest ceiling', () => {
     // Two bad samples drop us to tier 1; the lower ceiling lets the link
-    // recover, so tier 3 (camera off) is never reached.
+    // recover, so tier 3 is never reached.
     let s = runSamples(INITIAL_TIER_STATE, [3, 3]);
     expect(s.tier).toBe(1);
     s = runSamples(s, Array(TIER_UPGRADE_SAMPLES).fill(0) as NetTier[]);

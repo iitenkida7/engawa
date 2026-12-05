@@ -92,9 +92,9 @@ function withCpuFloor(tier: number, s: QualitySample): NetTier {
 // (~30s — climbing back too eagerly re-congests the link and pulses the
 // picture). Both directions move ONE step at a time: a collapsing link must
 // actually try the intermediate rungs (600kbps, then 120kbps/15fps/half-res)
-// before tier 3 pulls the camera ~30s in, so a link that recovers on a lower
-// ceiling keeps its video instead of jumping straight to a black tile (issue
-// #273). It matters most in a 2-person call, where no peer-count throttle
+// before tier 3's smallest ceiling ~30s in, so a link that recovers on a
+// lower ceiling keeps a better picture instead of jumping straight to the
+// bottom (issue #273). It matters most in a 2-person call, where no peer-count throttle
 // applies and the camera sends at its full ceiling until this ladder lowers it.
 export const TIER_DOWNGRADE_SAMPLES = 2;
 export const TIER_UPGRADE_SAMPLES = 6;
