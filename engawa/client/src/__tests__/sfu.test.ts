@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { SFU_CAM_LAYERS } from '@/rtc/cam-bitrate';
 import { resetIceCache } from '@/rtc/ice';
 import { sfuCamLayersForTier, sfuScreenCapForTier } from '@/rtc/netquality';
 import { SfuManager } from '@/rtc/sfu';
@@ -684,13 +685,16 @@ describe('SfuManager send caps by uplink tier (shrink, never stop)', () => {
       scaleResolutionDownBy?: number;
       active?: boolean;
     }[];
-    // All three rids are still there and still sending, just small.
+    // All three rids are still there and still sending, just thinner — at the
+    // same resolution, so the encoder is not restarted (#311).
     expect(encs.map((e) => e.rid)).toEqual(['f', 'h', 'q']);
-    for (const e of encs) {
+    const want = sfuCamLayersForTier(3, true);
+    encs.forEach((e, i) => {
       expect(e.active).not.toBe(false);
-      expect(e.maxBitrate).toBe(20_000);
-      expect(e.scaleResolutionDownBy).toBe(4);
-    }
+      expect(e.maxBitrate).toBe(want[i].maxBitrate);
+      expect(e.maxFramerate).toBe(8);
+      expect(e.scaleResolutionDownBy).toBe(SFU_CAM_LAYERS[i].scaleResolutionDownBy);
+    });
     expect(pc.transceiverCount).toBe(1);
     expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/tracks/new'))).toBe(false);
     expect(events.onFailed).not.toHaveBeenCalled();

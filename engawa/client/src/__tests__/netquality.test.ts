@@ -135,13 +135,14 @@ describe('sfuCamLayersForTier — shrink, never stop', () => {
   it('only ever shrinks as the tier rises, down to the deep tier-3 step', () => {
     const steps = [total(0), total(1), total(2), total(3), total(3, true)];
     for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeLessThan(steps[i - 1]);
-    expect(total(3, true)).toBeLessThanOrEqual(60_000);
+    expect(total(3, true)).toBeLessThanOrEqual(90_000);
     for (const tier of [1, 2, 3] as NetTier[]) {
       sfuCamLayersForTier(tier).forEach((l, i) => {
         const base = SFU_CAM_LAYERS[i];
         expect(l.maxBitrate).toBeLessThanOrEqual(base.maxBitrate);
         expect(l.maxFramerate).toBeLessThanOrEqual(base.maxFramerate);
-        expect(l.scaleResolutionDownBy).toBeGreaterThanOrEqual(base.scaleResolutionDownBy);
+        // Resolution never moves: a scale change restarts the encoder (#311).
+        expect(l.scaleResolutionDownBy).toBe(base.scaleResolutionDownBy);
       });
     }
   });

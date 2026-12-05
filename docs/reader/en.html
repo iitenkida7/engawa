@@ -410,11 +410,11 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <thead><tr><th></th><th>Both paths</th><th>Mesh only</th><th>SFU only</th></tr></thead>
           <tbody>
             <tr><td class="num">tier 1</td><td>Screen share cap to 70%</td><td>Camera cap to 60%</td><td>Send: f to 300 kbps / Receive (download): layers up to h</td></tr>
-            <tr><td class="num">tier 2</td><td>Redundant audio (Opus RED); screen share to 800 kbps, 8 fps</td><td>Camera to 120 kbps, 15 fps, half resolution</td><td>Send: f and h at half resolution, 100 kbps; q 40 kbps / Receive: q</td></tr>
-            <tr><td class="num">tier 3</td><td>Screen share to 500 kbps, 5 fps</td><td>Camera to 80 kbps, 8 fps, half resolution</td><td>Send: every layer at 1/4 resolution, 30 kbps, 12 fps; if it persists, 20 kbps, 8 fps / Receive: q</td></tr>
+            <tr><td class="num">tier 2</td><td>Redundant audio (Opus RED); screen share to 800 kbps, 8 fps</td><td>Camera to 120 kbps, 15 fps, half resolution</td><td>Send: f 150, h 100, q 40 kbps / Receive: q</td></tr>
+            <tr><td class="num">tier 3</td><td>Screen share to 500 kbps, 5 fps</td><td>Camera to 80 kbps, 8 fps, half resolution</td><td>Send: f 60, h 40, q 30 kbps at 12 fps; if it persists, f 40, h 30, q 20 kbps at 8 fps / Receive: q</td></tr>
           </tbody>
         </table></div>
-        On the SFU path the simulcast <b>layers keep running and only get smaller</b>. When a layer (rid) disappears, everyone receiving it is switched to another layer and the picture freezes while it waits for a keyframe. Lowering resolution, bitrate and fps on every layer instead lets receivers stay on the same layer and just see a coarser picture. For congestion on the receiving side, engawa passes Cloudflare SFU a priority order for camera layers (f→h→q) so the SFU can step layers down too (<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>).
+        On the SFU path the simulcast <b>layers keep running and only get smaller</b>. When a layer (rid) disappears, everyone receiving it is switched to another layer and the picture freezes while it waits for a keyframe. Lowering only bitrate and fps on every layer instead lets receivers stay on the same layer and just see a coarser picture. Resolution (<code>scaleResolutionDownBy</code>) is left alone, because changing it restarts the encoder and freezes everyone until the next keyframe (<a href="https://github.com/iitenkida7/engawa/pull/311">#311</a>). For congestion on the receiving side, engawa passes Cloudflare SFU a priority order for camera layers (f→h→q) so the SFU can step layers down too (<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>).
       </div>
     </section>
 

@@ -410,11 +410,11 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <thead><tr><th></th><th>両方の経路</th><th>メッシュだけ</th><th>SFU だけ</th></tr></thead>
           <tbody>
             <tr><td class="num">tier 1</td><td>画面共有の上限を 70% に</td><td>カメラ上限を 60% に</td><td>送信: f を 300kbps に ／ 受信（下り）: 段を h までに</td></tr>
-            <tr><td class="num">tier 2</td><td>音声を冗長化（Opus RED）、画面共有を 800kbps・8fps に</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>送信: f・h とも半分の解像度・100kbps、q 40kbps ／ 受信: q</td></tr>
-            <tr><td class="num">tier 3</td><td>画面共有を 500kbps・5fps に</td><td>カメラを 80kbps・8fps・半分の解像度に</td><td>送信: 全段 1/4 解像度・30kbps・12fps、続けばさらに 20kbps・8fps ／ 受信: q</td></tr>
+            <tr><td class="num">tier 2</td><td>音声を冗長化（Opus RED）、画面共有を 800kbps・8fps に</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>送信: f 150kbps・h 100kbps・q 40kbps ／ 受信: q</td></tr>
+            <tr><td class="num">tier 3</td><td>画面共有を 500kbps・5fps に</td><td>カメラを 80kbps・8fps・半分の解像度に</td><td>送信: f 60・h 40・q 30kbps・12fps、続けばさらに f 40・h 30・q 20kbps・8fps ／ 受信: q</td></tr>
           </tbody>
         </table></div>
-        SFU では simulcast の<b>段を止めずに中身だけ小さく</b>します。段（rid）が消えると、その段を受けていた相手は別の段へ切り替わり、キーフレーム待ちで映像が一瞬固まるためです。全段を残したまま解像度・ビットレート・fps を下げれば、受け手は同じ段のまま粗くなるだけで済みます。受け手側の混雑は、Cloudflare SFU にカメラの段の優先順位（f→h→q）を渡して、SFU 側でも段を下げられるようにしています（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）。
+        SFU では simulcast の<b>段を止めずに中身だけ小さく</b>します。段（rid）が消えると、その段を受けていた相手は別の段へ切り替わり、キーフレーム待ちで映像が一瞬固まるためです。全段を残したままビットレートと fps だけを下げれば、受け手は同じ段のまま粗くなるだけで済みます。解像度（<code>scaleResolutionDownBy</code>）は変えません。変えるとエンコーダが作り直され、全員がキーフレーム待ちで固まるためです（<a href="https://github.com/iitenkida7/engawa/pull/311">#311</a>）。受け手側の混雑は、Cloudflare SFU にカメラの段の優先順位（f→h→q）を渡して、SFU 側でも段を下げられるようにしています（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）。
       </div>
     </section>
 

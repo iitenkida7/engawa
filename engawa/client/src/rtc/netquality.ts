@@ -187,30 +187,33 @@ export function applyNetTierToScreen(base: ScreenEncoding, tier: NetTier): Scree
 // that stopped would leave each receiver pulling it frozen until the SFU
 // noticed and moved them to another one (plus a keyframe wait) — so the
 // layers only get smaller, never go away: receivers stay on the rid they
-// asked for and simply get a smaller picture. Tier 3 has a deeper second step
-// for a link that stays that bad. Roughly 700 → 500 → 240 → 90 → 60 kbps.
-type LayerCap = Pick<SimulcastLayer, 'scaleResolutionDownBy' | 'maxBitrate' | 'maxFramerate'>;
+// asked for and simply get a coarser picture. Only bitrate and framerate
+// shrink: a scaleResolutionDownBy change restarts the encoder and blacks out
+// every receiver until the next keyframe (#311), which is exactly the freeze
+// this ladder exists to avoid. Tier 3 has a deeper second step for a link that
+// stays that bad. Roughly 700 → 500 → 290 → 130 → 90 kbps.
+type LayerCap = Pick<SimulcastLayer, 'maxBitrate' | 'maxFramerate'>;
 
 const SFU_CAM_TIER_CAPS: Record<'t1' | 't2' | 't3' | 't3deep', Record<string, LayerCap>> = {
   t1: {
-    f: { scaleResolutionDownBy: 1, maxBitrate: 300_000, maxFramerate: 15 },
-    h: { scaleResolutionDownBy: 2, maxBitrate: 150_000, maxFramerate: 15 },
-    q: { scaleResolutionDownBy: 4, maxBitrate: 50_000, maxFramerate: 15 },
+    f: { maxBitrate: 300_000, maxFramerate: 15 },
+    h: { maxBitrate: 150_000, maxFramerate: 15 },
+    q: { maxBitrate: 50_000, maxFramerate: 15 },
   },
   t2: {
-    f: { scaleResolutionDownBy: 2, maxBitrate: 100_000, maxFramerate: 15 },
-    h: { scaleResolutionDownBy: 2, maxBitrate: 100_000, maxFramerate: 15 },
-    q: { scaleResolutionDownBy: 4, maxBitrate: 40_000, maxFramerate: 15 },
+    f: { maxBitrate: 150_000, maxFramerate: 15 },
+    h: { maxBitrate: 100_000, maxFramerate: 15 },
+    q: { maxBitrate: 40_000, maxFramerate: 15 },
   },
   t3: {
-    f: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
-    h: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
-    q: { scaleResolutionDownBy: 4, maxBitrate: 30_000, maxFramerate: 12 },
+    f: { maxBitrate: 60_000, maxFramerate: 12 },
+    h: { maxBitrate: 40_000, maxFramerate: 12 },
+    q: { maxBitrate: 30_000, maxFramerate: 12 },
   },
   t3deep: {
-    f: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
-    h: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
-    q: { scaleResolutionDownBy: 4, maxBitrate: 20_000, maxFramerate: 8 },
+    f: { maxBitrate: 40_000, maxFramerate: 8 },
+    h: { maxBitrate: 30_000, maxFramerate: 8 },
+    q: { maxBitrate: 20_000, maxFramerate: 8 },
   },
 };
 
@@ -219,7 +222,8 @@ export const TIER3_DEEP_SAMPLES = 2;
 
 // Pure: the SFU camera simulcast layers for an uplink tier. `deep` is the
 // second tier-3 step (the App sets it once tier 3 has held for a while). Same
-// rids, same order as SFU_CAM_LAYERS; each value only ever tightens.
+// rids, same order and resolution as SFU_CAM_LAYERS; bitrate and framerate
+// only ever tighten.
 export function sfuCamLayersForTier(tier: NetTier, deep = false): SimulcastLayer[] {
   if (tier === 0) return SFU_CAM_LAYERS;
   const caps = SFU_CAM_TIER_CAPS[tier === 3 ? (deep ? 't3deep' : 't3') : tier === 2 ? 't2' : 't1'];
@@ -227,7 +231,7 @@ export function sfuCamLayersForTier(tier: NetTier, deep = false): SimulcastLayer
     const c = caps[l.rid];
     return {
       rid: l.rid,
-      scaleResolutionDownBy: Math.max(l.scaleResolutionDownBy, c.scaleResolutionDownBy),
+      scaleResolutionDownBy: l.scaleResolutionDownBy,
       maxBitrate: Math.min(l.maxBitrate, c.maxBitrate),
       maxFramerate: Math.min(l.maxFramerate, c.maxFramerate),
     };
