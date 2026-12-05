@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'bun:test';
-import { computeCamEncoding, computeScreenEncoding } from '@/rtc/cam-bitrate';
+import {
+  computeCamEncoding,
+  computeScreenEncoding,
+  SFU_CAM_LAYERS,
+  SFU_SCREEN_MAX_BITRATE,
+} from '@/rtc/cam-bitrate';
 import {
   AVAIL_SIGNAL_MIN_SEND_KBPS,
   applyNetTierToCam,
   applyNetTierToScreen,
+  classifyDownlink,
   classifySample,
+  classifyUplink,
   INITIAL_TIER_STATE,
   type NetTier,
+  sfuCamLayersForTier,
+  sfuScreenCapForTier,
   TIER_DOWNGRADE_SAMPLES,
   TIER_HOLD_RESET_SAMPLES,
   TIER_RELAPSE_WINDOW_SAMPLES,
@@ -82,6 +91,81 @@ describe('classifySample', () => {
   });
 });
 
+describe('classifyUplink / classifyDownlink', () => {
+  it('keeps receive loss off the uplink tier and send loss off the downlink tier', () => {
+    const badDown = sample({ recvLossPct: 10 });
+    expect(classifyDownlink(badDown)).toBe(3);
+    expect(classifyUplink(badDown)).toBe(0);
+    const badUp = sample({ sendLossPct: 10 });
+    expect(classifyUplink(badUp)).toBe(3);
+    expect(classifyDownlink(badUp)).toBe(0);
+  });
+
+  it('counts the uplink estimate only on the uplink', () => {
+    const thin = sample({ sendKbps: AVAIL_SIGNAL_MIN_SEND_KBPS, availableOutgoingKbps: 200 });
+    expect(classifyUplink(thin)).toBe(3);
+    expect(classifyDownlink(thin)).toBe(0);
+  });
+
+  it('lets RTT and a CPU-bound encoder count on both sides', () => {
+    expect(classifyUplink(sample({ rttMs: 500 }))).toBe(2);
+    expect(classifyDownlink(sample({ rttMs: 500 }))).toBe(2);
+    expect(classifyUplink(sample({ cpuLimited: true }))).toBe(2);
+    expect(classifyDownlink(sample({ cpuLimited: true }))).toBe(2);
+  });
+
+  it('classifySample is the worse of the two', () => {
+    expect(classifySample(sample({ sendLossPct: 2, recvLossPct: 10 }))).toBe(3);
+  });
+});
+
+describe('sfuCamLayersForTier — shrink, never stop', () => {
+  const total = (tier: NetTier, deep = false) =>
+    sfuCamLayersForTier(tier, deep).reduce((sum, l) => sum + l.maxBitrate, 0);
+
+  it('is the normal ladder at tier 0', () => {
+    expect(sfuCamLayersForTier(0)).toEqual(SFU_CAM_LAYERS);
+  });
+
+  it('keeps every rid at every tier, in the same order', () => {
+    const rids = SFU_CAM_LAYERS.map((l) => l.rid);
+    for (const tier of [0, 1, 2, 3] as NetTier[]) {
+      expect(sfuCamLayersForTier(tier).map((l) => l.rid)).toEqual(rids);
+      expect(sfuCamLayersForTier(tier, true).map((l) => l.rid)).toEqual(rids);
+    }
+  });
+
+  it('only ever shrinks as the tier rises, down to the deep tier-3 step', () => {
+    const steps = [total(0), total(1), total(2), total(3), total(3, true)];
+    for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeLessThan(steps[i - 1]);
+    expect(total(3, true)).toBeLessThanOrEqual(90_000);
+    for (const tier of [1, 2, 3] as NetTier[]) {
+      sfuCamLayersForTier(tier).forEach((l, i) => {
+        const base = SFU_CAM_LAYERS[i];
+        expect(l.maxBitrate).toBeLessThanOrEqual(base.maxBitrate);
+        expect(l.maxFramerate).toBeLessThanOrEqual(base.maxFramerate);
+        // Resolution never moves: a scale change restarts the encoder (#311).
+        expect(l.scaleResolutionDownBy).toBe(base.scaleResolutionDownBy);
+      });
+    }
+  });
+
+  it('ignores `deep` below tier 3', () => {
+    expect(sfuCamLayersForTier(2, true)).toEqual(sfuCamLayersForTier(2));
+  });
+});
+
+describe('sfuScreenCapForTier', () => {
+  it('starts at the SFU share ceiling and only tightens', () => {
+    expect(sfuScreenCapForTier(0).maxBitrate).toBe(SFU_SCREEN_MAX_BITRATE);
+    const rates = ([0, 1, 2, 3] as NetTier[]).map((t) => sfuScreenCapForTier(t).maxBitrate);
+    for (let i = 1; i < rates.length; i++) expect(rates[i]).toBeLessThan(rates[i - 1]);
+    expect(sfuScreenCapForTier(3).maxFramerate).toBeLessThanOrEqual(
+      sfuScreenCapForTier(2).maxFramerate,
+    );
+  });
+});
+
 describe('updateTierState', () => {
   const runSamples = (state: TierState, tiers: NetTier[]): TierState => {
     let s = state;
@@ -117,7 +201,7 @@ describe('updateTierState', () => {
 
   it('walks down one tier at a time even when the link collapses (#273)', () => {
     // A link that classifies straight to tier 3 still has to pass through the
-    // 600kbps and 120kbps rungs before the camera auto-off at tier 3.
+    // 600kbps and 120kbps rungs before the smallest ceiling at tier 3.
     const step = Array(TIER_DOWNGRADE_SAMPLES).fill(3) as NetTier[];
     let s = runSamples(INITIAL_TIER_STATE, step);
     expect(s.tier).toBe(1);
@@ -127,9 +211,9 @@ describe('updateTierState', () => {
     expect(s.tier).toBe(3);
   });
 
-  it('a recovery mid-collapse stops the descent before the camera is pulled', () => {
+  it('a recovery mid-collapse stops the descent before the smallest ceiling', () => {
     // Two bad samples drop us to tier 1; the lower ceiling lets the link
-    // recover, so tier 3 (camera off) is never reached.
+    // recover, so tier 3 is never reached.
     let s = runSamples(INITIAL_TIER_STATE, [3, 3]);
     expect(s.tier).toBe(1);
     s = runSamples(s, Array(TIER_UPGRADE_SAMPLES).fill(0) as NetTier[]);

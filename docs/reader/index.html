@@ -405,16 +405,16 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>送り手は、混雑を検知すると約 8% 減速し、安定していれば約 1.5 秒ごとに約 5% ずつ増やして余裕を探ります。<a class="cite" href="#s3">[3]</a>開始時は約 300kbps と控えめな値から始まるので、通話の最初の数秒は映像が粗くなりがちです。初期ビットレートのヒントを与えて緩和する方法があります。<a class="cite" href="#s2">[2]</a></p>
       <p>SFU では、この推定が<b>区間ごとに分かれる</b>ことが重要です。送り手と SFU の間、SFU と各受け手の間で、それぞれ別に混雑を測ります。SFU は受け手ごとの推定値を見て、収まる段を選べます。これが「1 人の細い下りが全員に及ばない」仕組みの実体です。</p>
       <div class="engawa"><span class="tag">engawa では</span>
-        ブラウザ標準の GCC に加えて、アプリ側でも 5 秒ごとに回線を採点し、tier 0〜3 の 4 段階に分けています（<a href="https://github.com/iitenkida7/engawa/pull/189">#189</a>）。判定材料は損失率（2 / 5 / 10%）、RTT（250 / 500 / 800ms）、上り推定（900 / 500 / 250kbps 未満）です。悪化は 2 回連続で 1 段ずつ、回復は 6 回連続で 1 段ずつ動かします（以前は一気に tier 3 へ飛んでいたのを <a href="https://github.com/iitenkida7/engawa/pull/274">#274</a> で直しました）。回復して 2 分以内にまた落ちたら、次の回復に要する回数を倍にします（6→12→24→48 回、最長 4 分。tier 0 で 5 分落ち着けば元に戻す）。Wi-Fi の揺らぎでカメラが付いたり消えたりを繰り返さないためで、悪化への反応は速いままです。tier を受けて何をするかは、経路によって違います。
+        ブラウザ標準の GCC に加えて、アプリ側でも 5 秒ごとに回線を採点し、tier 0〜3 の 4 段階に分けています（<a href="https://github.com/iitenkida7/engawa/pull/189">#189</a>）。判定材料は損失率（2 / 5 / 10%）、RTT（250 / 500 / 800ms）、上り推定（900 / 500 / 250kbps 未満）です。悪化は 2 回連続で 1 段ずつ、回復は 6 回連続で 1 段ずつ動かします（以前は一気に tier 3 へ飛んでいたのを <a href="https://github.com/iitenkida7/engawa/pull/274">#274</a> で直しました）。回復して 2 分以内にまた落ちたら、次の回復に要する回数を倍にします（6→12→24→48 回、最長 4 分。tier 0 で 5 分落ち着けば元に戻す）。Wi-Fi の揺らぎで画質が上下を繰り返さないためで、悪化への反応は速いままです。tier は<b>上りと下りで別々</b>に持ち、上りの tier は送るものを、下りの tier は受ける段を決めます（上りだけ悪いときに受信を絞っても上りは 1 バイトも空かないため）。どの tier でも<b>映像・音声を止めず、絞るだけ</b>です。何をするかは経路によって違います。
         <div class="tbl" style="margin:10px 0"><table>
           <thead><tr><th></th><th>両方の経路</th><th>メッシュだけ</th><th>SFU だけ</th></tr></thead>
           <tbody>
-            <tr><td class="num">tier 1</td><td>—</td><td>カメラ上限を 60%、画面共有を 70% に</td><td>—</td></tr>
-            <tr><td class="num">tier 2</td><td>—</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>受けるカメラの段を h までに</td></tr>
-            <tr><td class="num">tier 3</td><td>カメラを自動停止</td><td>—</td><td>映像の受信を止め、音声だけ受ける</td></tr>
+            <tr><td class="num">tier 1</td><td>画面共有の上限を 70% に</td><td>カメラ上限を 60% に</td><td>送信: f を 300kbps に ／ 受信（下り）: 段を h までに</td></tr>
+            <tr><td class="num">tier 2</td><td>画面共有を 800kbps・8fps に</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>送信: f 150kbps・h 100kbps・q 40kbps ／ 受信: q</td></tr>
+            <tr><td class="num">tier 3</td><td>画面共有を 500kbps・5fps に</td><td>カメラを 80kbps・8fps・半分の解像度に</td><td>送信: f 60・h 40・q 30kbps・12fps、続けばさらに f 40・h 30・q 20kbps・8fps ／ 受信: q</td></tr>
           </tbody>
         </table></div>
-        SFU で送信の上限をアプリが下げないのは、simulcast の段がすでに軽く（f でも 500kbps）、送り手と SFU の間の混雑はブラウザの GCC が段ごとに調整するためです。受け手側の混雑は、Cloudflare SFU にカメラの段の優先順位（f→h→q）を渡して、SFU 側でも段を下げられるようにしています（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）。
+        SFU では simulcast の<b>段を止めずに中身だけ小さく</b>します。段（rid）が消えると、その段を受けていた相手は別の段へ切り替わり、キーフレーム待ちで映像が一瞬固まるためです。全段を残したままビットレートと fps だけを下げれば、受け手は同じ段のまま粗くなるだけで済みます。解像度（<code>scaleResolutionDownBy</code>）は変えません。変えるとエンコーダが作り直され、全員がキーフレーム待ちで固まるためです（<a href="https://github.com/iitenkida7/engawa/pull/311">#311</a>）。受け手側の混雑は、Cloudflare SFU にカメラの段の優先順位（f→h→q）を渡して、SFU 側でも段を下げられるようにしています（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）。
       </div>
     </section>
 
@@ -523,7 +523,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>ニューラル型のノイズ除去は、空調やキーボードのように続く雑音は消せます。一方、通り過ぎるバイク、鳥の声、生活音のような突発的な音は残りがちです。そこで、<b>話していない間はマイクを完全に無音にする</b>ボイスゲートを組み合わせます。判定には RNNoise が出す VAD をそのまま使えるので、追加のモデルは要りません。</p>
 
       <div class="engawa"><span class="tag">engawa では</span>
-        <b>配信</b>：Opus はモノラル・20ms・in-band FEC 有効・DTX 無効です（RED は使いません）。メッシュでは音声の上限を 64kbps にしています。SFU では音声の送信優先度を最も高くし、混雑時は映像から削ります。再接続のときは全員分のマイクを先にまとめて受け、tier 3 では映像の受信を止めて下りを音声だけに使います。
+        <b>配信</b>：Opus はモノラル・20ms・in-band FEC 有効・DTX 無効です（RED は使いません）。メッシュでは音声の上限を 64kbps にしています。SFU では音声の送信優先度を最も高くし、混雑時は映像から削ります。再接続のときは全員分のマイクを先にまとめて受けます。回線が悪くなっても映像の受信は止めず、最小の段（q）に絞って音声の帯域を確保します。
         <br><br>
         <b>ノイズキャンセル</b>（既定オン）：まずブラウザ内蔵のエコー除去・ノイズ抑制・AGC を通し、その後ろで RNNoise（WASM）を自前の AudioWorklet で動かします。RNNoise の出力には 7kHz のローパス（8 次バターワース、48dB/オクターブ）をかけます。PC によっては内蔵マイクが電気的な高い音（コイル鳴き）を拾い、声と一緒にゲートを抜けてガラスのような響きになるためです。鳴きはカットオフのすぐ上（実測で 8.35kHz）に出やすいため急峻なフィルタにしています。7kHz までは HD ボイス（ワイドバンド）の帯域なので、声はほとんど変わりません。ボイスゲートの設定は次のとおりです。
         <ul style="margin:8px 0 6px">
@@ -579,7 +579,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <div class="engawa"><span class="tag">engawa では</span>
         <ul style="margin:0 0 6px">
           <li><b>取り込み</b>：長辺 1920px・15fps に制限し、音声は取り込みません。トラックには <code>contentHint = 'detail'</code> を付けます。</li>
-          <li><b>送信</b>：<code>degradationPreference</code> は <code>maintain-resolution</code> で、混雑時はフレームレートから削ります。SFU では simulcast せず、1 本・2Mbps・長辺 1920px・15fps で送ります（<a href="https://github.com/iitenkida7/engawa/pull/325">#325</a>）。メッシュでは相手が 3 人未満なら 3Mbps、それ以上は 1.5Mbps です。8 人以上なら 10fps・長辺 1280px に下げます。メッシュでは回線の段階に応じてさらに下げます（tier 1 で 70%、tier 2 で 800kbps・8fps・1280px、tier 3 で 500kbps・5fps）。SFU ではこの上限調整はせず、ブラウザの帯域推定に任せます。</li>
+          <li><b>送信</b>：<code>degradationPreference</code> は <code>maintain-resolution</code> で、混雑時はフレームレートから削ります。SFU では simulcast せず、1 本・2Mbps・長辺 1920px・15fps で送ります（<a href="https://github.com/iitenkida7/engawa/pull/325">#325</a>）。メッシュでは相手が 3 人未満なら 3Mbps、それ以上は 1.5Mbps です。8 人以上なら 10fps・長辺 1280px に下げます。メッシュでは回線の段階に応じてさらに下げます（tier 1 で 70%、tier 2 で 800kbps・8fps・1280px、tier 3 で 500kbps・5fps）。SFU でも上りの tier に応じてビットレートと fps を同じ段階で下げます（解像度はそのまま）。</li>
           <li><b>開始と停止</b>：共有をオフにしてから再びオンにすると相手に届かない不具合を、SFU のトランシーバを使い回して直しました（<a href="https://github.com/iitenkida7/engawa/pull/151">#151</a>）。OS の「共有を停止」でもツールバーのボタンと同じ後片付けをします。</li>
           <li><b>見る側</b>：共有中は、相手の顔タイルを常に最前面の小窓（Document Picture-in-Picture）に映せます（<a href="https://github.com/iitenkida7/engawa/pull/318">#318</a>、⋯メニューで有効化。既定オフ）。小窓を開く API もクリックの権利を使うので、必ず <code>getDisplayMedia</code> の後に開きます。</li>
           <li><b>録画</b>：録画した画面共有の文字が読めなかった問題を、合成の解像度を固定の 2 倍にし、高品質な縮小を使って直しました（<a href="https://github.com/iitenkida7/engawa/pull/292">#292</a>）。</li>
@@ -597,7 +597,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
         <li><b>入室直後は低い段から始める</b>：大人数の部屋に入った瞬間、全員分の高い段が一斉に来ると下りが詰まります。</li>
         <li><b>音声を先に受ける</b>：つながりの体感は音声で決まります。</li>
       </ul>
-      <div class="engawa"><span class="tag">engawa では</span>上の 4 つをすべて実装しています。タイル幅による段の選択と画面外・裏タブの q 落とし（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）、会議室では q から開始（<a href="https://github.com/iitenkida7/engawa/pull/339">#339</a>）、再接続時は全員分のマイクを 1 回のリクエストでまとめて先に受けてから映像を受ける（<a href="https://github.com/iitenkida7/engawa/pull/256">#256</a>）、の 3 つです。tier 3 では映像の受信を止めて、下りを音声だけに使います。</div>
+      <div class="engawa"><span class="tag">engawa では</span>上の 4 つをすべて実装しています。タイル幅による段の選択と画面外・裏タブの q 落とし（<a href="https://github.com/iitenkida7/engawa/pull/270">#270</a>）、会議室では q から開始（<a href="https://github.com/iitenkida7/engawa/pull/339">#339</a>）、再接続時は全員分のマイクを 1 回のリクエストでまとめて先に受けてから映像を受ける（<a href="https://github.com/iitenkida7/engawa/pull/256">#256</a>）、の 3 つです。下りの tier が 1 なら h まで、2 以上なら q に絞り、映像の受信自体は止めません。</div>
     </section>
 
     <section id="resilience">

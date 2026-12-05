@@ -266,7 +266,7 @@ describe('computePreferredRidHysteretic (issue #311)', () => {
 });
 
 describe('computeSfuCamRid (issue #269)', () => {
-  const visible = { pageHidden: false, congested: false };
+  const visible = { pageHidden: false, downTier: 0 };
 
   it('follows the tile width while the tab is visible and the downlink is fine', () => {
     expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, visible)).toBe('f');
@@ -278,15 +278,26 @@ describe('computeSfuCamRid (issue #269)', () => {
   });
 
   it('drops every camera to the quarter layer in a hidden tab', () => {
-    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: true, congested: false })).toBe(
-      'q',
-    );
+    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: true, downTier: 0 })).toBe('q');
   });
 
-  it('caps every camera at the half layer on a congested downlink', () => {
-    const congested = { pageHidden: false, congested: true };
-    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, congested)).toBe('h');
-    expect(computeSfuCamRid(148, congested)).toBe('q');
+  it('caps every camera at the half layer at downlink tier 1', () => {
+    const fair = { pageHidden: false, downTier: 1 };
+    expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, fair)).toBe('h');
+    expect(computeSfuCamRid(148, fair)).toBe('q');
+  });
+
+  it('takes the quarter layer at downlink tier 2 and 3 — never drops video', () => {
+    for (const downTier of [2, 3]) {
+      expect(computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, { pageHidden: false, downTier })).toBe('q');
+      expect(
+        computeSfuCamRid(SIMULCAST_FULL_MIN_WIDTH, {
+          pageHidden: false,
+          downTier,
+          currentRid: 'f',
+        }),
+      ).toBe('q');
+    }
   });
 
   it('uses the plain threshold on first selection (no current layer) — issue #311', () => {

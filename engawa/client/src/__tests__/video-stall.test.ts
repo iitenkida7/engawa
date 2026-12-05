@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
-import { t } from '@/core/i18n';
+import { netLogEntries, resetNetLog } from '@/core/netlog';
 import type { MediaManager } from '@/media/media';
 import type { RecorderManager } from '@/media/recorder';
 import { RemoteMediaView } from '@/ui/remote-media';
@@ -18,8 +18,8 @@ import {
 import type { PlayerState } from '@/world/player';
 
 // Why a camera tile went dark (issue #312): the pure classifier, then the view
-// wiring that turns track mute events / missing frames into the overlay label
-// and the placeholder note.
+// wiring that turns track mute events / missing frames into a logged reason
+// (shown in the diagnosis report, never drawn over the tile).
 
 describe('classifyStall', () => {
   it('is quiet while frames keep coming', () => {
@@ -186,7 +186,6 @@ function player(userId: string, name: string): PlayerState {
     userId,
     name,
     isVideoOn: false,
-    camAutoOff: false,
     initials: () => name.slice(0, 2).toUpperCase(),
   } as unknown as PlayerState;
 }
@@ -261,18 +260,36 @@ function setup() {
 
 const tileOf = (userId: string) =>
   document.querySelector<HTMLElement>(`.remote-tile[data-user-id="${userId}"]`)!;
-const stallLabel = (userId: string) =>
-  tileOf(userId).querySelector<HTMLElement>('.panel-body')!.dataset.stallLabel;
-const reasonOf = (userId: string) =>
-  tileOf(userId).querySelector<HTMLElement>('.no-video-reason')!.textContent;
+// The reason the view last logged for a peer's camera (null = not stalled).
+// Stalls go to the connection log only — nothing is drawn over the tile.
+const stallLabel = (userId: string) => {
+  const entries = netLogEntries().filter(
+    (e) => e.type === 'video-stall' && e.detail?.peer === userId,
+  );
+  return (entries.at(-1)?.detail?.reason as string | null | undefined) ?? null;
+};
+const isStalled = (userId: string) => stallLabel(userId) !== null;
 
-describe('RemoteMediaView stall overlay (issue #312)', () => {
+describe('RemoteMediaView stall detection (issue #312)', () => {
   let view: RemoteMediaView;
   let players: Map<string, PlayerState>;
 
   beforeEach(() => {
+    resetNetLog();
     ({ view, players } = setup());
     players.set('a', player('a', 'Alice'));
+  });
+
+  it('never draws an overlay over the frozen picture', () => {
+    const { stream, setMuted } = makeCamStream('cam-a');
+    view.attachRemoteStream('a', stream, 'cam');
+    setMuted(true);
+    view.tickStalls(performance.now(), 0);
+    expect(isStalled('a')).toBe(true);
+    expect(tileOf('a').classList.contains('stalled')).toBe(false);
+    expect(
+      tileOf('a').querySelector<HTMLElement>('.panel-body')!.dataset.stallLabel,
+    ).toBeUndefined();
   });
 
   it('labels a muted track as the peer not delivering, and clears on unmute', () => {
@@ -281,24 +298,24 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
     // Whole milliseconds. The label clears on now - clearingSince >=
     // STALL_CLEAR_MS, and off a fractional clock that sum rounds an ulp short
     // (549.1787919999999 + 1500 - 549.1787919999999 = 1499.9999999999998),
-    // leaving the overlay up on roughly one run in twenty.
+    // leaving the stall logged on roughly one run in twenty.
     const now = Math.ceil(performance.now());
     view.tickStalls(now, 0);
-    expect(tileOf('a').classList.contains('stalled')).toBe(false);
+    expect(isStalled('a')).toBe(false);
 
     setMuted(true);
     view.tickStalls(now + 100, 0);
-    expect(tileOf('a').classList.contains('stalled')).toBe(true);
-    expect(stallLabel('a')).toBe(t('media.stall.peer-network'));
+    expect(isStalled('a')).toBe(true);
+    expect(stallLabel('a')).toBe('peer-network');
 
-    // Unmuting does not drop the overlay straight away: frames have to keep
+    // Unmuting does not clear the stall straight away: frames have to keep
     // coming for STALL_CLEAR_MS, or a flapping track blinks the label.
     setMuted(false);
     view.tickStalls(now + 200, 0);
-    expect(tileOf('a').classList.contains('stalled')).toBe(true);
+    expect(isStalled('a')).toBe(true);
     view.tickStalls(now + 200 + STALL_CLEAR_MS, 0);
-    expect(tileOf('a').classList.contains('stalled')).toBe(false);
-    expect(stallLabel('a')).toBe('');
+    expect(isStalled('a')).toBe(false);
+    expect(stallLabel('a')).toBeNull();
   });
 
   it('blames our own link when our tier is poor', () => {
@@ -306,7 +323,7 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
     view.attachRemoteStream('a', stream, 'cam');
     setMuted(true);
     view.tickStalls(performance.now(), 2);
-    expect(stallLabel('a')).toBe(t('media.stall.my-network'));
+    expect(stallLabel('a')).toBe('my-network');
   });
 
   it('blames our own side when two senders stall close together', () => {
@@ -319,13 +336,13 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
     // Alice stalls alone first: nothing else is wrong, so it reads as hers.
     a.setMuted(true);
     view.tickStalls(now, 0);
-    expect(stallLabel('a')).toBe(t('media.stall.peer-network'));
+    expect(stallLabel('a')).toBe('peer-network');
     // She recovers; Bob stalls a few seconds later — the shared factor is us.
     a.setMuted(false);
     view.tickStalls(now + STALL_CLEAR_MS, 0);
     b.setMuted(true);
     view.tickStalls(now + 4000, 0);
-    expect(stallLabel('b')).toBe(t('media.stall.my-network'));
+    expect(stallLabel('b')).toBe('my-network');
   });
 
   it('keeps a lone stall on the sender once the last one is long past', () => {
@@ -341,7 +358,7 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
     view.tickStalls(now + STALL_CLEAR_MS, 0);
     b.setMuted(true);
     view.tickStalls(now + CORRELATED_STALL_WINDOW_MS + 1, 0);
-    expect(stallLabel('b')).toBe(t('media.stall.peer-network'));
+    expect(stallLabel('b')).toBe('peer-network');
   });
 
   it('blames a layer switch we just requested', () => {
@@ -350,7 +367,7 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
     view.noteLayerSwitch('a');
     setMuted(true);
     view.tickStalls(performance.now() + 10, 0);
-    expect(stallLabel('a')).toBe(t('media.stall.layer-switch'));
+    expect(stallLabel('a')).toBe('layer-switch');
   });
 
   it('detects missing frames through the frame callback, with an attach grace', () => {
@@ -367,10 +384,10 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
 
       // No frame yet, but still within the attach grace: not a stall.
       view.tickStalls(t0 + STALL_MS + 1, 0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(false);
+      expect(isStalled('a')).toBe(false);
       // Past the grace with still no frame: stalled.
       view.tickStalls(t0 + STALL_ATTACH_GRACE_MS + STALL_MS + 1, 0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(true);
+      expect(isStalled('a')).toBe(true);
 
       // A rendered frame re-arms the callback, but a single frame is not a
       // recovery: the label waits out STALL_CLEAR_MS of steady frames.
@@ -380,66 +397,32 @@ describe('RemoteMediaView stall overlay (issue #312)', () => {
       // Whole milliseconds again, for the STALL_CLEAR_MS boundary below.
       const back = Math.ceil(performance.now());
       view.tickStalls(back, 0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(true);
+      expect(isStalled('a')).toBe(true);
       frames.frame();
       view.tickStalls(back + STALL_CLEAR_MS, 0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(false);
+      expect(isStalled('a')).toBe(false);
 
-      // Detaching the camera stops watching and drops the overlay.
+      // Detaching the camera stops watching and clears the stall.
       view.setConversationMembers(['a']);
       view.detachRemoteStream('a', 'cam-a');
       frames.frame();
       expect(frames.pending()).toBe(0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(false);
+      expect(isStalled('a')).toBe(false);
     } finally {
       frames.uninstall();
     }
   });
 
-  it('keeps the overlay off while the tab is hidden', () => {
+  it('logs no stall while the tab is hidden', () => {
     const { stream, setMuted } = makeCamStream('cam-a');
     view.attachRemoteStream('a', stream, 'cam');
     setMuted(true);
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     try {
       view.tickStalls(performance.now(), 0);
-      expect(tileOf('a').classList.contains('stalled')).toBe(false);
+      expect(isStalled('a')).toBe(false);
     } finally {
       Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     }
-  });
-});
-
-describe('RemoteMediaView placeholder reason (issue #312)', () => {
-  let view: RemoteMediaView;
-  let players: Map<string, PlayerState>;
-
-  beforeEach(() => {
-    ({ view, players } = setup());
-    players.set('a', player('a', 'Alice'));
-    view.setConversationMembers(['a']);
-  });
-
-  it('is blank for a camera that is simply off', () => {
-    expect(reasonOf('a')).toBe('');
-  });
-
-  it("names the peer's network-paused camera", () => {
-    players.get('a')!.camAutoOff = true;
-    view.refreshTileReason('a');
-    expect(reasonOf('a')).toBe(t('media.peerCamAutoOff'));
-    players.get('a')!.camAutoOff = false;
-    view.refreshTileReason('a');
-    expect(reasonOf('a')).toBe('');
-  });
-
-  it('names our own paused video pulls only when the peer is actually sending', () => {
-    view.setRecvVideoPaused(true);
-    expect(reasonOf('a')).toBe('');
-    players.get('a')!.isVideoOn = true;
-    view.refreshTileReason('a');
-    expect(reasonOf('a')).toBe(t('media.recvVideoPaused'));
-    view.setRecvVideoPaused(false);
-    expect(reasonOf('a')).toBe('');
   });
 });
