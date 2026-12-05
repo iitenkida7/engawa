@@ -1,20 +1,21 @@
 // Why a remote camera tile went dark (issue #312). Pure: the RemoteMediaView
 // tracks, per tile, when the last video frame rendered (requestVideoFrameCallback)
 // and whether the receive track is muted (no RTP arriving), and folds that
-// through classifyStall on a slow tick to pick the label shown over the tile.
+// through classifyStall on a slow tick to pick the reason it logs (the
+// diagnosis report reads it; nothing is drawn over the tile).
 //
-// A stall has three plausible causes, and the user only needs to know which:
+// A stall has three plausible causes, and the diagnosis needs to know which:
 //  - we just asked the SFU for another simulcast layer and are waiting on its
 //    keyframe (cosmetic, over in a moment);
 //  - our own downlink is congested (the quality ladder already says so);
 //  - otherwise the sender's side is the one not delivering — unless another
-//    sender's camera stalled moments ago too: several senders failing at once
+//    sender's camera froze moments ago too: several senders failing at once
 //    is far likelier our own downlink (or the path to the SFU) hiccuping than
 //    their links happening to break together, even while our tier still reads
 //    healthy (it only samples every few seconds and needs a streak to move).
 //
 // classifyStall judges one tick; updateStallState folds those judgements into
-// what is actually shown, with the hysteresis that keeps the overlay still.
+// what is actually logged, with the hysteresis that keeps the log quiet.
 
 export type StallReason = 'layer-switch' | 'my-network' | 'peer-network';
 
@@ -28,8 +29,8 @@ export const STALL_MS = 3000;
 export const STALL_ATTACH_GRACE_MS = 3000;
 // A stall starting within this long of a layer request is blamed on the switch.
 export const LAYER_SWITCH_WINDOW_MS = 4000;
-// Frames must keep coming for this long before the label goes away. Without it
-// a link that delivers one frame every couple of seconds blinks the overlay on
+// Frames must keep coming for this long before the stall counts as over. Without
+// it a link that delivers one frame every couple of seconds flaps the stall on
 // and off (the stall threshold alone is one-sided).
 export const STALL_CLEAR_MS = 1500;
 // Another sender's camera stalling within this long counts as the same event.
@@ -83,7 +84,7 @@ export function classifyStall(input: StallInput): StallReason | null {
 }
 
 export type StallState = {
-  // The reason on show (null = no overlay).
+  // The current stall reason (null = not stalled).
   reason: StallReason | null;
   // When frames started arriving again during the current stall, or null while
   // nothing is arriving. The label clears once this is STALL_CLEAR_MS old.
@@ -99,7 +100,7 @@ export const INITIAL_STALL_STATE: StallState = { reason: null, clearingSince: nu
 //    escalating away from 'layer-switch', since a keyframe wait that outlives
 //    its window was really a network problem all along;
 //  - clearing waits for STALL_CLEAR_MS of frames, so a trickle of stray frames
-//    cannot flash the overlay off and straight back on.
+//    cannot flap the stall off and straight back on.
 export function updateStallState(
   state: StallState,
   candidate: StallReason | null,
@@ -115,9 +116,4 @@ export function updateStallState(
   if (state.clearingSince === null) return { reason: state.reason, clearingSince: now };
   if (now - state.clearingSince >= STALL_CLEAR_MS) return INITIAL_STALL_STATE;
   return state;
-}
-
-// The i18n key for a reason's overlay label.
-export function stallLabelKey(reason: StallReason): string {
-  return `media.stall.${reason}`;
 }

@@ -89,8 +89,6 @@ export type ClientMessage =
       status: PlayerStatus;
       isMuted: boolean;
       isVideoOn: boolean;
-      // Our camera is paused by the tier-3 network ladder, not by hand (#312).
-      camAutoOff: boolean;
       // Push-to-talk is on: peers mark our tile with a mic badge.
       ptt: boolean;
     }
@@ -169,7 +167,6 @@ export type ServerMessage =
       status: PlayerStatus;
       isMuted: boolean;
       isVideoOn: boolean;
-      camAutoOff: boolean;
       ptt: boolean;
     }
   | { type: 'player-left'; userId: string }

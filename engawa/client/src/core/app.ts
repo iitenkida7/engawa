@@ -52,14 +52,18 @@ import { MeshRecovery } from '@/rtc/mesh-recovery';
 import {
   applyNetTierToCam,
   applyNetTierToScreen,
+  classifyDownlink,
   classifySample,
+  classifyUplink,
   INITIAL_TIER_STATE,
   type NetTier,
+  sfuCamLayersForTier,
+  sfuScreenCapForTier,
+  TIER3_DEEP_SAMPLES,
   type TierState,
   updateTierState,
 } from '@/rtc/netquality';
 import { type RtcConn, summarizeConnQuality } from '@/rtc/rtcstats';
-import { setPreferRedAudio } from '@/rtc/sdp';
 import { SFU_UPSTREAM_ID, SfuManager } from '@/rtc/sfu';
 import { localPublishRoute, partitionMembers } from '@/rtc/sfu-logic';
 import { SfuRecovery } from '@/rtc/sfu-recovery';
@@ -266,15 +270,14 @@ export class App {
   // Call-quality sampling (issue #182): every QUALITY_SAMPLE_INTERVAL_MS the
   // active transport's stats are folded into one QualitySample and appended to
   // the connection log. The sample also drives the bandwidth adaptation (#185):
-  // `netTierState` is the hysteresis state machine over classified samples, and
-  // `autoCamOff` marks a camera we paused at tier 3 (auto-resumed on recovery;
-  // any manual camera toggle clears the flag so the user always wins).
+  // one hysteresis state machine per direction — the uplink tier shrinks what
+  // we send, the downlink tier picks the layers we receive. Video is never
+  // switched off for bandwidth. `upTier3Samples` counts how long the uplink has
+  // sat at tier 3, to take its deeper second step.
   private lastQualitySampleAt = 0;
-  private netTierState: TierState = INITIAL_TIER_STATE;
-  private autoCamOff = false;
-  // Receive-side degradation (#188): at tier 3 on the SFU, video pulls pause
-  // so the downlink serves audio; cleared on recovery.
-  private autoRecvAudioOnly = false;
+  private upTierState: TierState = INITIAL_TIER_STATE;
+  private downTierState: TierState = INITIAL_TIER_STATE;
+  private upTier3Samples = 0;
 
   // Mesh-peer rebuilds with backoff (issue #184), pumped from tickNetwork.
   private meshRecovery: MeshRecovery;
@@ -559,11 +562,6 @@ export class App {
         }));
       },
       onOpenTranscript: (id) => this.transcriptPanel.show(id),
-      // A manual camera toggle overrides the tier-3 auto-pause (#185): the user
-      // turning the camera on (or off) while paused takes it out of automation.
-      onUserCamToggle: () => {
-        this.autoCamOff = false;
-      },
     });
 
     // Self-status menu, triggered from the toolbar's status button.
@@ -964,18 +962,14 @@ export class App {
   private async sampleQuality() {
     const { method, conns } = await this.collectRtcStats();
     if (conns.length === 0) {
-      // Call over: reset the tier machine AND everything the tier drove, so
-      // nothing latches into the next call — RED-first audio would silently
-      // double the audio uplink forever, a lingering autoCamOff would switch
-      // the camera on unprompted hours later, and the self-preview dot would
-      // keep advertising a long-gone bad link.
-      this.netTierState = INITIAL_TIER_STATE;
-      setPreferRedAudio(false);
-      this.autoCamOff = false;
-      if (this.autoRecvAudioOnly) {
-        this.autoRecvAudioOnly = false;
-        this.updateVideoPullPause();
-      }
+      // Call over: reset the tier machines AND everything they drove, so
+      // nothing latches into the next call — shrunk send caps would start the next
+      // call blurry, and the self-preview dot would keep advertising a long-gone
+      // bad link.
+      this.upTierState = INITIAL_TIER_STATE;
+      this.downTierState = INITIAL_TIER_STATE;
+      this.upTier3Samples = 0;
+      this.applySfuSendCaps();
       this.view.setSelfQuality(null);
       return;
     }
@@ -983,17 +977,24 @@ export class App {
     // Per-peer rows let the debug console's diagnosis report say *who* was bad
     // over the last minutes, not just that the worst link was bad.
     const diags = diagnoseConns(conns, (id) => this.players.get(id)?.name ?? '', SFU_UPSTREAM_ID);
-    logNet('quality', { method, ...q, peers: peerQualityRows(diags) });
+    // `sampleTier` is this sample's own classification per direction (before
+    // hysteresis), so an exported log shows which samples pushed a net-tier change.
+    const sampleUp = classifyUplink(q);
+    const sampleDown = classifyDownlink(q);
+    const sampleTier = { up: sampleUp, down: sampleDown };
+    logNet('quality', { method, ...q, sampleTier, peers: peerQualityRows(diags) });
 
-    const prevTier = this.netTierState.tier;
-    this.netTierState = updateTierState(this.netTierState, classifySample(q));
-    const tier = this.netTierState.tier;
-    if (tier !== prevTier) {
-      logNet('net-tier', { from: prevTier, to: tier });
-      // Sustained loss → prefer redundant audio (Opus RED) on every SDP
-      // negotiated from now on: new peers, recovery rebuilds, renegotiations.
-      setPreferRedAudio(tier >= 2);
+    const prevUp = this.upTierState.tier;
+    const prevDown = this.downTierState.tier;
+    this.upTierState = updateTierState(this.upTierState, sampleUp);
+    this.downTierState = updateTierState(this.downTierState, sampleDown);
+    const up = this.upTierState.tier;
+    const down = this.downTierState.tier;
+    this.upTier3Samples = up === 3 ? this.upTier3Samples + 1 : 0;
+    if (up !== prevUp || down !== prevDown) {
+      logNet('net-tier', { up: [prevUp, up], down: [prevDown, down] });
     }
+    this.applySfuSendCaps();
 
     // Receive side (#188): widen the jitter buffer to ride out measured jitter
     // (and shrink it back for latency when the link calms).
@@ -1002,39 +1003,29 @@ export class App {
 
     // Quality dots: per-peer for tiles (a conn maps 1:1 to a peer on both
     // transports; SFU synthetic entries aren't players so they no-op), the
-    // overall tier for the self preview.
+    // overall (worse direction) tier for the self preview.
     for (const conn of conns) {
       if (!this.players.has(conn.id)) continue;
       this.view.setTileQuality(conn.id, classifySample(summarizeConnQuality([conn])));
     }
-    this.view.setSelfQuality(tier);
-
-    await this.applyAutoCamPolicy(tier);
-    this.applyAutoRecvPolicy(tier);
+    this.view.setSelfQuality(Math.max(up, down) as NetTier);
   }
 
-  // Tier 3 on the SFU: stop pulling video so the whole downlink serves audio;
-  // resume at tier ≤1. The mesh path has no per-kind receive control without a
-  // renegotiation, so its receive side relies on senders degrading (#185).
-  private applyAutoRecvPolicy(tier: NetTier) {
-    if (tier === 3 && this.currentMethod === 'sfu' && !this.autoRecvAudioOnly) {
-      this.autoRecvAudioOnly = true;
-      logNet('net-recv-audio-only', { on: true });
-      this.toasts.info(t('app.netRecvAudioOnly'));
-      this.updateVideoPullPause();
-    } else if (this.autoRecvAudioOnly && tier <= 1) {
-      this.autoRecvAudioOnly = false;
-      logNet('net-recv-audio-only', { on: false });
-      this.toasts.info(t('app.netRecvVideoRestore'));
-      this.updateVideoPullPause();
-    }
+  // Push the uplink tier onto the SFU publish: smaller layers, never fewer
+  // (see sfuCamLayersForTier). Tier 3 takes its deeper step once it has held
+  // for TIER3_DEEP_SAMPLES samples. The mesh applies its own ceilings in
+  // updateSendPolicy. A no-op when nothing changed.
+  private applySfuSendCaps() {
+    const up = this.upTierState.tier;
+    const deep = up === 3 && this.upTier3Samples >= TIER3_DEEP_SAMPLES;
+    this.sfu.setSendCaps(sfuCamLayersForTier(up, deep), sfuScreenCapForTier(up));
   }
 
   // Hand every cached group member's track directory back to the SfuManager,
   // re-pulling whatever the reconcile decides is missing. Used when the pulls
   // must be rebuilt outside a topology change (the server only re-relays
-  // directories on those): the SFU transport rebuild (#186) and the video-pull
-  // resume (#188). A no-op while a rebuild is pending (#258): re-feeding would
+  // directories on those): the SFU transport rebuild (#186). A no-op while a
+  // rebuild is pending (#258): re-feeding would
   // reopen the closed transport before its backoff deadline, and the rebuild
   // re-feeds the cache itself (rebuildSfu runs once the rebuild is no longer pending).
   private refeedSfuDirectories() {
@@ -1046,40 +1037,11 @@ export class App {
     }
   }
 
-  // Push the video-pull pause to the SFU; on resume, re-feed the cached
-  // directories so the dropped video is re-pulled.
-  private updateVideoPullPause() {
-    const paused = this.autoRecvAudioOnly;
-    this.sfu.setVideoPullPaused(paused);
-    this.view.setRecvVideoPaused(paused && this.currentMethod === 'sfu');
-    if (paused || this.currentMethod !== 'sfu') return;
-    this.refeedSfuDirectories();
-  }
-
-  // Tier 3 means voice is at risk: pause the camera through the same toolbar
-  // path as a manual click (peers' tiles clear properly, status broadcasts),
-  // and auto-resume once the network has climbed back to tier ≤1. A manual
-  // camera toggle clears `autoCamOff` (see onUserCamToggle) so the automation
-  // never fights the user.
   // True when anything we capture is live. Reading MediaManager directly (the
   // same getters the toolbar uses) keeps this honest about the device state
   // rather than about which buttons look pressed.
   private anyLocalMediaOn(): boolean {
     return this.media.micOn || this.media.camOn || this.media.screenOn;
-  }
-
-  private async applyAutoCamPolicy(tier: NetTier) {
-    if (tier === 3 && this.media.camOn && !this.autoCamOff) {
-      this.autoCamOff = true;
-      logNet('net-auto-cam-off');
-      this.toasts.info(t('app.netCamOff'));
-      await this.toolbar.setCamEnabled(false);
-    } else if (this.autoCamOff && tier <= 1) {
-      this.autoCamOff = false;
-      logNet('net-auto-cam-restore');
-      this.toasts.info(t('app.netCamRestore'));
-      await this.toolbar.setCamEnabled(true);
-    }
   }
 
   // Our saved last position, if it's still a walkable spot (the map may have
@@ -1384,11 +1346,9 @@ export class App {
           p.status = msg.status;
           p.isMuted = msg.isMuted;
           p.isVideoOn = msg.isVideoOn;
-          p.camAutoOff = msg.camAutoOff;
           p.ptt = msg.ptt;
           this.view.setTileMuted(msg.userId, msg.isMuted);
           this.view.setTilePtt(msg.userId, msg.ptt);
-          this.view.refreshTileReason(msg.userId);
         }
         break;
       }
@@ -1719,7 +1679,7 @@ export class App {
     // stall before the user wonders, cheap enough to run from the loop.
     if (now - this.lastStallTick > 500) {
       this.lastStallTick = now;
-      this.view.tickStalls(now, this.netTierState.tier);
+      this.view.tickStalls(now, this.downTierState.tier);
     }
 
     // Who is close enough to talk to but behind a wall (~7Hz).
@@ -1823,7 +1783,7 @@ export class App {
     const peerCount = this.rtc.peerCount;
     // The peer-count/speaker ceilings, further shrunk by the network tier
     // (#185) — under congestion video yields so voice keeps its headroom.
-    const tier = this.netTierState.tier;
+    const tier = this.upTierState.tier;
     this.rtc.setCamEncoding(applyNetTierToCam(computeCamEncoding(peerCount, speaking), tier));
     this.rtc.setScreenEncoding(applyNetTierToScreen(computeScreenEncoding(peerCount), tier));
   }
@@ -1874,9 +1834,7 @@ export class App {
     const { since, disable } = stepAloneMedia(this.aloneMediaSince, alone, now);
     this.aloneMediaSince = since;
     if (!disable) return;
-    // `autoCamOff` is deliberately NOT set: it belongs to the tier-3 policy,
-    // which would otherwise restore this camera as soon as the network
-    // recovers. Nothing here turns media back on.
+    // Nothing here turns media back on.
     this.toolbar.disableAllMedia();
     this.toasts.info(t('app.aloneMediaOff'));
   }
@@ -2026,7 +1984,6 @@ export class App {
       status: this.myStatus,
       isMuted: !this.media.micOn,
       isVideoOn: this.media.camOn,
-      camAutoOff: this.autoCamOff && !this.media.camOn,
       ptt: this.toolbar.pttActive(),
     });
   }
@@ -2194,11 +2151,12 @@ export class App {
       if (userId === this.myId) continue;
       const width = this.view.cameraTileWidth(userId);
       if (width == null) continue;
-      // A hidden tab, an off-screen tile, or a congested downlink (tier ≥2,
-      // #188) takes the half layer; otherwise the tile width picks it (#78).
+      // A hidden tab or an off-screen tile takes the quarter layer; otherwise
+      // the tile width picks it (#78), capped by our downlink tier (h at 1, q
+      // from 2 — the quarter layer is the floor, video is never dropped).
       const rid = computeSfuCamRid(width, {
         pageHidden: document.hidden,
-        congested: this.netTierState.tier >= 2,
+        downTier: this.downTierState.tier,
         // Feed the current layer back so the width→layer choice is hysteretic: a
         // tile hovering on a threshold stays put instead of flapping layers, each
         // of which blacks the tile out until the next keyframe (issue #311).

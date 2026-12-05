@@ -5,6 +5,8 @@ import {
   SFU_CAM_DEFAULT_RID,
   SFU_CAM_LAYERS,
   SFU_SCREEN_MAX_BITRATE,
+  SFU_SCREEN_MAX_FRAMERATE,
+  type SimulcastLayer,
   sfuCamSimulcast,
 } from '@/rtc/cam-bitrate';
 import { fetchIceServers } from '@/rtc/ice';
@@ -84,10 +86,11 @@ export type SfuEvents = {
   onConnected: () => void;
 };
 
-// `published` is false while the track is in the directory we announce to peers
-// and true otherwise. An unpublished entry is kept (not deleted) so its
+// `published` is true while the track is in the directory we announce to peers
+// and false otherwise. An unpublished entry is kept (not deleted) so its
 // transceiver / Cloudflare track slot can be reused on the next publish of the
-// same kind — see pushTrack / unpublishStream (issue #150).
+// same kind — see pushTrack / unpublishStream (issue #150). The mic slot reserved
+// with the first video push starts out as such an unpublished entry.
 type LocalEntry = {
   kind: StreamKind;
   trackName: string;
@@ -109,6 +112,8 @@ type RemoteEntry = {
 };
 
 type PullItem = { userId: string; sessionId: string; kind: StreamKind; trackName: string };
+// A pull the SFU refused, with why (logged so a stuck retry names its cause).
+type RejectedPull = PullItem & { error: string };
 type PendingDir = { sessionId: string; tracks: SfuTrack[]; seq: number; retry: number };
 
 // Thrown by an op that outlived the transport it started on (closeAll ran while
@@ -133,13 +138,13 @@ export class SfuManager {
   // is only checked when an op starts, so an op already mid-await when closeAll
   // ran — and every op queued before it — would carry on against the rebuilt
   // state after reopen(): it could plant a ghost PC, write a stale session, or
-  // fail on the closed PC and trip a spurious onFailed (→ instant mesh
-  // fallback during a rebuild). Each op records the generation it was queued
+  // fail on the closed PC and trip a spurious onFailed (→ a second rebuild
+  // stacked on the one in progress). Each op records the generation it was queued
   // under (`opGen` while it runs) and bails once that is no longer current.
   private generation = 0;
   private opGen = 0;
 
-  // Our published tracks, keyed by trackName.
+  // Our pushed tracks (published or idle, incl. the reserved mic slot), keyed by trackName.
   private localTracks = new Map<string, LocalEntry>();
   // Remote tracks we've pulled, keyed by `${userId}/${kind}`.
   private remoteTracks = new Map<string, RemoteEntry>();
@@ -166,11 +171,14 @@ export class SfuManager {
   // Receiver jitter-buffer target (issue #188); see WebRtcManager's counterpart.
   private jitterTargetMs = JITTER_BUFFER_TARGET_MS;
 
-  // While true, video (cam/screen) tracks are neither pulled nor kept — only
-  // mic audio flows downlink (issue #188: audio-only receive on a starved
-  // downlink). Existing video pulls are dropped on entry; on exit the App
-  // re-feeds the cached directories to re-pull.
-  private videoPullPaused = false;
+  // What we send under the current uplink tier (netquality's SFU ladder): the
+  // camera's simulcast layers and the screen share's ceiling. Fresh publishes
+  // take them via sendEncodingsFor; live senders via applySendCaps.
+  private camLayers: SimulcastLayer[] = SFU_CAM_LAYERS;
+  private screenCap = {
+    maxBitrate: SFU_SCREEN_MAX_BITRATE,
+    maxFramerate: SFU_SCREEN_MAX_FRAMERATE,
+  };
   // The simulcast layer new camera pulls start on (see initialSfuCamRid); the
   // App sets it from the zone we stand in.
   private initialCamRid = SFU_CAM_DEFAULT_RID;
@@ -182,10 +190,6 @@ export class SfuManager {
   // True once we have (or are creating) a session — i.e. SFU is the active path.
   get active(): boolean {
     return this.pc !== null;
-  }
-
-  get peerCount(): number {
-    return new Set([...this.remoteTracks.values()].map((r) => r.userId)).size;
   }
 
   // ─── public API (mirrors WebRtcManager where it overlaps) ─────────────────
@@ -225,6 +229,8 @@ export class SfuManager {
       // Normally a switch is between two live streams (entry stays published), but
       // if the kind had been unpublished, re-announce so peers pull it again.
       if (!entry.published) {
+        // A reserved slot was never tuned (it had no track), so tune it now.
+        await tuneSfuSender(entry.sender, kind, track);
         entry.published = true;
         this.announcePublished();
       }
@@ -282,12 +288,7 @@ export class SfuManager {
         }
       }
       this.peerSessions.set(userId, dir.sessionId);
-      // Audio-only receive: reconcile against the mic subset so video tracks
-      // are treated as absent (existing ones drop, new ones aren't pulled).
-      const desired = this.videoPullPaused
-        ? dir.tracks.filter((t) => t.kind === 'mic')
-        : dir.tracks;
-      const r = reconcilePeerTracks(userId, desired, this.remoteTracks.keys());
+      const r = reconcilePeerTracks(userId, dir.tracks, this.remoteTracks.keys());
       for (const t of r.toPull) toPull.push({ userId, sessionId: dir.sessionId, ...t });
       toDrop.push(...r.toDrop);
     }
@@ -304,7 +305,13 @@ export class SfuManager {
     const gen = this.opGen;
     for (const userId of new Set(rejected.map((r) => r.userId))) {
       const dir = dirs.get(userId)!;
-      logNet('sfu-pull-rejected', { retry: dir.retry });
+      const mine = rejected.filter((r) => r.userId === userId);
+      logNet('sfu-pull-rejected', {
+        peer: userId,
+        kinds: mine.map((r) => r.kind),
+        errors: [...new Set(mine.map((r) => r.error))],
+        retry: dir.retry,
+      });
       const delay = sfuPullRetryDelayMs(dir.retry + 1, this.hasLiveRemoteExcept(userId));
       // Still rejected against an unchanged directory after every retry, with no
       // other peer's media flowing either: the fault may be our own session
@@ -345,21 +352,24 @@ export class SfuManager {
     });
   }
 
-  // Pause / resume video pulling (issue #188). Pausing drops every non-mic
-  // remote track immediately (freeing the downlink); resuming only clears the
-  // flag — the App re-feeds the cached peer directories to re-pull video.
   setInitialCamRid(rid: string) {
     this.initialCamRid = rid;
   }
 
-  setVideoPullPaused(paused: boolean) {
-    if (this.videoPullPaused === paused) return;
-    this.videoPullPaused = paused;
-    if (!paused) return;
+  // Shrink (or restore) what we send for a new uplink tier: the camera's
+  // simulcast layers and the screen share's ceiling. Every layer keeps running
+  // (see sfuCamLayersForTier), so receivers never have to switch layers. Queued
+  // on the op chain so it can't race a publish; best-effort, like the tuning.
+  setSendCaps(
+    camLayers: SimulcastLayer[],
+    screenCap: { maxBitrate: number; maxFramerate: number },
+  ) {
+    if (sameLayers(this.camLayers, camLayers) && sameCap(this.screenCap, screenCap)) return;
+    this.camLayers = camLayers;
+    this.screenCap = screenCap;
+    if (!this.pc) return;
     this.enqueue(async () => {
-      for (const key of [...this.remoteTracks.keys()]) {
-        if (this.remoteTracks.get(key)!.kind !== 'mic') await this.dropRemote(key);
-      }
+      for (const lt of this.localTracks.values()) await this.applySendCaps(lt.sender, lt.kind);
     });
   }
 
@@ -394,8 +404,8 @@ export class SfuManager {
         });
       } catch (err) {
         // Layer selection is a downlink optimization, not call-critical: a failed
-        // tweak must not tear the whole group down to mesh, so swallow it here
-        // rather than let it reach the op-chain fallback.
+        // tweak must not rebuild the whole SFU session, so swallow it here
+        // rather than let it reach the op-chain failure path.
         console.warn('[sfu] preferred layer update failed', err);
       }
     });
@@ -447,7 +457,7 @@ export class SfuManager {
   }
 
   // closeAll() latches `closed` so chainOp skips any still-queued ops while we
-  // tear the transport down (mesh fallback, or leaving the SFU group). But this
+  // tear the transport down (a rebuild, or leaving the SFU group). But this
   // manager is reused across mesh↔SFU transitions, so re-entering an SFU group
   // must clear that latch first — otherwise chainOp skips every push/pull, no
   // PC/session is ever recreated, and no media flows (issue #138: media stopped
@@ -539,11 +549,11 @@ export class SfuManager {
         }
         // A control-plane op failed for good (bad HTTP status after retries,
         // invalid JSON, renegotiation error, …). The SFU transport can no longer
-        // be trusted, so hand it to the App's failure path (one rebuild, then
-        // mesh — issue #186). The App's handler calls closeAll(), which sets
+        // be trusted, so hand it to the App's failure path, which rebuilds the
+        // session with backoff (issues #186, #254). The handler calls closeAll(), which sets
         // closed=true, so chainOp skips the rest of the queue and this can't
         // re-fire. The cosmetic layer-preference op swallows its own error (see
-        // setPreferredLayer) so a failed tweak never trips this fallback.
+        // setPreferredLayer) so a failed tweak never trips this rebuild.
         logNet('sfu-op-failed', { err: err instanceof Error ? err.message : String(err) });
         console.warn('[sfu] op failed', err);
         if (!this.closed) this.events.onFailed();
@@ -624,10 +634,10 @@ export class SfuManager {
   // response blind used to let error pages corrupt PC state silently. Transient
   // failures (network error, 5xx, 408/429, and 401 while a reconnect re-mints
   // the media token) are retried in place with a short backoff (issue #186), so
-  // one blip mid-op no longer degrades the whole group to mesh. Each attempt is
+  // one blip mid-op no longer rebuilds the whole SFU session. Each attempt is
   // bounded by SFU_API_TIMEOUT_MS so a request that never answers is treated as
   // a network error instead of stalling the op chain (issue #194). Throwing
-  // rejects the op, which the op-chain handler turns into the fallback (see enqueue).
+  // rejects the op, which the op-chain handler turns into a rebuild (see enqueue).
   private async api<T>(sessionPath: string, method: string, body: unknown): Promise<T> {
     let failure: number | 'network' = 'network';
     let detail = '';
@@ -671,14 +681,14 @@ export class SfuManager {
 
   private sendEncodingsFor(kind: StreamKind): RTCRtpEncodingParameters[] {
     if (kind === 'cam') {
-      return SFU_CAM_LAYERS.map((l) => ({
+      return this.camLayers.map((l) => ({
         rid: l.rid,
         scaleResolutionDownBy: l.scaleResolutionDownBy,
         maxBitrate: l.maxBitrate,
         maxFramerate: l.maxFramerate,
       }));
     }
-    if (kind === 'screen') return [{ maxBitrate: SFU_SCREEN_MAX_BITRATE }];
+    if (kind === 'screen') return [{ maxBitrate: this.screenCap.maxBitrate }];
     return [{ maxBitrate: MIC_BITRATE }];
   }
 
@@ -707,6 +717,8 @@ export class SfuManager {
       } catch (err) {
         console.warn('[sfu] sender tune failed', err);
       }
+      // The reused sender still carries the caps of whenever it last sent.
+      await this.applySendCaps(existing.sender, kind);
       this.announcePublished();
       return;
     }
@@ -714,6 +726,18 @@ export class SfuManager {
     const pc = await this.ensurePc();
     const sid = await this.ensureSession();
 
+    // Reserve an idle mic slot alongside the first video push. Turning the mic
+    // on later (camera already on, mic off — common in a meeting) then only
+    // replaceTracks into it, instead of a local re-offer that renegotiates every
+    // pulled track mid-call and often froze the call. Added first so the m-line
+    // order is stable; it stays out of the directory until the mic is published.
+    const micSlot =
+      kind !== 'mic' && !this.localTracks.has('mic')
+        ? pc.addTransceiver('audio', {
+            direction: 'sendonly',
+            sendEncodings: this.sendEncodingsFor('mic'),
+          })
+        : null;
     const tx = pc.addTransceiver(track, {
       direction: 'sendonly',
       sendEncodings: this.sendEncodingsFor(kind),
@@ -724,13 +748,28 @@ export class SfuManager {
       sdp: transformSdpForLowLatency(offer.sdp ?? ''),
     });
 
+    const pushes = [{ location: 'local', mid: tx.mid, trackName }];
+    if (micSlot) pushes.push({ location: 'local', mid: micSlot.mid, trackName: 'mic' });
     const resp = await this.api<TracksResponse>(`/${sid}/tracks/new`, 'POST', {
       sessionDescription: { type: 'offer', sdp: pc.localDescription?.sdp ?? '' },
-      tracks: [{ location: 'local', mid: tx.mid, trackName }],
+      tracks: pushes,
     });
     const pushErr = sfuErrorMessage(resp);
     if (pushErr) throw new Error(`sfu push: ${pushErr}`);
     if (resp.sessionDescription) await pc.setRemoteDescription(resp.sessionDescription);
+
+    // Keep the reserved slot only if the SFU accepted it; otherwise the mic just
+    // takes the ordinary fresh-push path when it is turned on.
+    const micResult = resp.tracks?.find((t) => t.trackName === 'mic') ?? resp.tracks?.[1];
+    if (micSlot && !micResult?.errorCode) {
+      this.localTracks.set('mic', {
+        kind: 'mic',
+        trackName: 'mic',
+        sender: micSlot.sender,
+        streamId: '',
+        published: false,
+      });
+    }
 
     this.localTracks.set(trackName, {
       kind,
@@ -742,13 +781,41 @@ export class SfuManager {
     // Layer on the per-kind priority / congestion-degradation policy (mic gets
     // top network priority; cam=balanced, screen=maintain-resolution). The
     // bitrate ceilings already went in via sendEncodings above. Best-effort: a
-    // setParameters failure must not fail the push and trip the mesh fallback.
+    // setParameters failure must not fail the push and trip a session rebuild.
     try {
       await tuneSfuSender(tx.sender, kind, track);
     } catch (err) {
       console.warn('[sfu] sender tune failed', err);
     }
+    // The tuning resets the share's framerate to its ceiling: re-apply the tier.
+    await this.applySendCaps(tx.sender, kind);
     this.announcePublished();
+  }
+
+  // Write the current uplink-tier caps onto one live sender (camera layers by
+  // rid, the share's single encoding). Best-effort like tuneSfuSender: a failed
+  // setParameters only leaves the previous caps in place, never fails the op.
+  private async applySendCaps(sender: RTCRtpSender, kind: StreamKind) {
+    if (kind === 'mic') return;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) return;
+      if (kind === 'cam') {
+        for (const enc of params.encodings) {
+          const layer = this.camLayers.find((l) => l.rid === enc.rid);
+          if (!layer) continue;
+          enc.scaleResolutionDownBy = layer.scaleResolutionDownBy;
+          enc.maxBitrate = layer.maxBitrate;
+          enc.maxFramerate = layer.maxFramerate;
+        }
+      } else {
+        params.encodings[0].maxBitrate = this.screenCap.maxBitrate;
+        params.encodings[0].maxFramerate = this.screenCap.maxFramerate;
+      }
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn('[sfu] send caps failed', err);
+    }
   }
 
   private async unpublishStream(streamId: string) {
@@ -777,7 +844,7 @@ export class SfuManager {
   // the caller retries per peer instead of failing the transport (#250).
   // Rejected items are never recorded, so a later directory can re-pull them.
   // Network / renegotiation failures still throw (a transport fault).
-  private async pullBatch(items: PullItem[]): Promise<PullItem[]> {
+  private async pullBatch(items: PullItem[]): Promise<RejectedPull[]> {
     const todo = items.filter((i) => !this.remoteTracks.has(remoteKey(i.userId, i.kind)));
     if (todo.length === 0) return [];
     const pc = await this.ensurePc();
@@ -800,9 +867,9 @@ export class SfuManager {
       // each one alone, so one stale entry can't hold back everyone else's.
       if (todo.length === 1) {
         console.warn('[sfu] pull rejected', reqErr);
-        return todo;
+        return [{ ...todo[0], error: reqErr }];
       }
-      const rejected: PullItem[] = [];
+      const rejected: RejectedPull[] = [];
       for (const i of todo) rejected.push(...(await this.pullBatch([i])));
       return rejected;
     }
@@ -811,13 +878,13 @@ export class SfuManager {
     // offer SDP it just sent us — the same mid the browser exposes on the
     // transceiver in the 'track' event, so we route ontrack by it.
     const results = matchPullResults(todo, resp.tracks);
-    const rejected: PullItem[] = [];
+    const rejected: RejectedPull[] = [];
     const accepted: { item: PullItem; key: string; mid: string }[] = [];
     todo.forEach((item, idx) => {
       const r = results[idx];
       if ('error' in r) {
         console.warn(`[sfu] pull ${item.trackName} rejected`, r.error);
-        rejected.push(item);
+        rejected.push({ ...item, error: r.error });
         return;
       }
       const key = remoteKey(item.userId, item.kind);
@@ -855,7 +922,7 @@ export class SfuManager {
         // A failed pull renegotiation is (like a rejected pull, #250) the pulled
         // peers' problem, not our transport's: the SFU offer we tried to answer
         // described tracks that may have just died under a peer's own rebuild.
-        // Throwing here reached the op-chain fallback and rebuilt OUR whole
+        // Throwing here reached the op-chain failure path and rebuilt OUR whole
         // session — which changes our session id and forces every other member to
         // re-pull us, so one flaky peer's rebuild rippled a reconnect across the
         // group (the #250 cascade the per-track path already avoids, but the
@@ -864,14 +931,13 @@ export class SfuManager {
         // transport failure path only once those retries are exhausted.
         if (err instanceof StaleSfuOpError) throw err;
         this.assertCurrentOp(); // closeAll ran mid-await: bail as a stale op
-        logNet('sfu-pull-reneg-failed', {
-          err: err instanceof Error ? err.message : String(err),
-        });
+        const msg = err instanceof Error ? err.message : String(err);
+        logNet('sfu-pull-reneg-failed', { err: msg });
         console.warn('[sfu] pull renegotiation failed; retrying per peer', err);
         for (const a of accepted) {
           this.remoteTracks.delete(a.key);
           this.midToRemote.delete(a.mid);
-          rejected.push(a.item);
+          rejected.push({ ...a.item, error: `reneg: ${msg}` });
         }
       }
     }
@@ -891,7 +957,7 @@ export class SfuManager {
     // transceiver. Without it every remote cam/screen toggle (drop → re-pull under
     // a fresh mid) leaks a downlink subscription that keeps receiving media. This
     // is cleanup, not call-critical: swallow errors like setPreferredLayer so a
-    // failed close never trips the op-chain mesh fallback. force:true closes
+    // failed close never trips the op-chain rebuild. force:true closes
     // immediately without a renegotiation round-trip.
     const mid = entry.mid;
     // Captured before the await: after a closeAll mid-op this.pc may already be
@@ -944,4 +1010,24 @@ export class SfuManager {
       .map((l) => ({ kind: l.kind, trackName: l.trackName }));
     this.events.onPublished(this.sessionId, tracks);
   }
+}
+
+function sameLayers(a: SimulcastLayer[], b: SimulcastLayer[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (l, i) =>
+        l.rid === b[i].rid &&
+        l.maxBitrate === b[i].maxBitrate &&
+        l.maxFramerate === b[i].maxFramerate &&
+        l.scaleResolutionDownBy === b[i].scaleResolutionDownBy,
+    )
+  );
+}
+
+function sameCap(
+  a: { maxBitrate: number; maxFramerate: number },
+  b: { maxBitrate: number; maxFramerate: number },
+): boolean {
+  return a.maxBitrate === b.maxBitrate && a.maxFramerate === b.maxFramerate;
 }

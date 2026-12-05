@@ -464,24 +464,6 @@ const STR: Record<string, Record<Lang, string>> = {
   'media.zoomOut': { ja: 'ズームアウト', en: 'Zoom out' },
   'media.reconnecting': { ja: '再接続中…', en: 'Reconnecting…' },
   'facePip.empty': { ja: '通話相手がいません', en: 'No one in the call' },
-  // Why a camera tile is dark (issue #312): stall overlays and placeholder notes.
-  'media.stall.layer-switch': { ja: '画質を切り替え中…', en: 'Switching quality…' },
-  'media.stall.my-network': {
-    ja: 'あなたの回線が不安定です',
-    en: 'Your connection is unstable',
-  },
-  'media.stall.peer-network': {
-    ja: '相手の映像が届いていません（相手側の回線）',
-    en: 'Not receiving their video (their connection)',
-  },
-  'media.recvVideoPaused': {
-    ja: '回線節約のため映像受信を停止中',
-    en: 'Video receiving paused to save bandwidth',
-  },
-  'media.peerCamAutoOff': {
-    ja: '相手の回線が不安定なためカメラ停止中',
-    en: 'Camera paused: their connection is unstable',
-  },
   'media.peerPtt': { ja: 'プッシュトーク使用中', en: 'Using push-to-talk' },
   'media.unfocus': { ja: '拡大を解除（Esc）', en: 'Exit maximize (Esc)' },
   'media.filmstripMore': { ja: '他の参加者も表示', en: 'Show more participants' },
@@ -553,22 +535,6 @@ const STR: Record<string, Record<Lang, string>> = {
   'app.sfuReconnecting': {
     ja: '通話サーバーに再接続しています…',
     en: 'Reconnecting to the call server…',
-  },
-  'app.netCamOff': {
-    ja: '回線が不安定なため、音声を優先してカメラを一時停止しました(回復すると自動で再開します)。',
-    en: 'Network is struggling — camera paused to protect audio (it will resume automatically).',
-  },
-  'app.netCamRestore': {
-    ja: '回線が回復したため、カメラを再開しました。',
-    en: 'Network recovered — camera resumed.',
-  },
-  'app.netRecvAudioOnly': {
-    ja: '回線が不安定なため、映像の受信を一時停止しました(音声のみ)。',
-    en: 'Network is struggling — pausing incoming video (audio only).',
-  },
-  'app.netRecvVideoRestore': {
-    ja: '回線が回復したため、映像の受信を再開しました。',
-    en: 'Network recovered — incoming video resumed.',
   },
   'app.aloneMediaOff': {
     ja: '近くに誰もいない状態が続いたので、マイク・カメラ・画面共有をオフにしました。',

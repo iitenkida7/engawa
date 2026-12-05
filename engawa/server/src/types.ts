@@ -20,7 +20,6 @@ export type PlayerStatusFields = {
   status: PlayerStatus;
   isMuted: boolean;
   isVideoOn: boolean;
-  camAutoOff: boolean;
   ptt: boolean;
 };
 
@@ -94,10 +93,6 @@ export type ClientMessage =
       status: PlayerStatus;
       isMuted: boolean;
       isVideoOn: boolean;
-      // The camera was paused by the sender's network ladder (tier 3), not by
-      // hand — peers show why the tile went dark (issue #312). Optional so
-      // older clients still validate.
-      camAutoOff?: boolean;
       // The sender has push-to-talk on: peers mark the tile so a silent mic
       // reads as "holding to talk", not as broken. Optional for older clients.
       ptt?: boolean;
@@ -186,7 +181,6 @@ export type ServerMessage =
       status: PlayerStatus;
       isMuted: boolean;
       isVideoOn: boolean;
-      camAutoOff: boolean;
       ptt: boolean;
     }
   | { type: 'player-left'; userId: string }
