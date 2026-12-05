@@ -208,7 +208,7 @@ describe('SfuManager reopen after closeAll (issue #138)', () => {
     await published;
     expect(events.onPublished).toHaveBeenCalledTimes(1);
 
-    // Leaving the room (mesh fallback / group dispersal) tears the transport
+    // Leaving the room (group dispersal) tears the transport
     // down — this latches `closed`.
     sfu.closeAll();
     fetchMock.mockClear();
@@ -876,7 +876,7 @@ describe('SfuManager ops superseded by closeAll (issue #196)', () => {
     await published;
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
 
-    // The stale op bailed quietly: no spurious failure (→ instant mesh fallback).
+    // The stale op bailed quietly: no spurious failure (→ a stacked rebuild).
     expect(events.onFailed).not.toHaveBeenCalled();
     // Only the rebuilt session was announced; the stale one never leaked in.
     expect(events.onPublished).toHaveBeenCalledTimes(1);
@@ -904,7 +904,7 @@ describe('SfuManager ops superseded by closeAll (issue #196)', () => {
     sfu.addLocalStream(makeStream('cam'), 'cam');
     await settle();
 
-    // Group falls back to mesh while ensurePc is still fetching credentials.
+    // Group disperses while ensurePc is still fetching credentials.
     sfu.closeAll();
     releaseIce();
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));

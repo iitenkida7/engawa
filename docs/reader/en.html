@@ -410,7 +410,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <thead><tr><th></th><th>Both paths</th><th>Mesh only</th><th>SFU only</th></tr></thead>
           <tbody>
             <tr><td class="num">tier 1</td><td>—</td><td>Camera cap to 60%, screen share to 70%</td><td>—</td></tr>
-            <tr><td class="num">tier 2</td><td>Redundant audio (Opus RED)</td><td>Camera to 120 kbps, 15 fps, half resolution</td><td>Receive camera layers up to h</td></tr>
+            <tr><td class="num">tier 2</td><td>—</td><td>Camera to 120 kbps, 15 fps, half resolution</td><td>Receive camera layers up to h</td></tr>
             <tr><td class="num">tier 3</td><td>Camera turned off automatically</td><td>—</td><td>Stop receiving video; audio only</td></tr>
           </tbody>
         </table></div>
@@ -433,7 +433,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>The Opus audio codec has its own FEC (in-band FEC), PLC to fill in missing audio by guesswork, and DTX to nearly stop sending during silence.<a class="cite" href="#s3">[3]</a> Audio intelligibility is said to start suffering above 2% loss, and above 5% FEC can no longer keep up.<a class="cite" href="#s2">[2]</a> Jitter buffers are typically around 150–200 ms<a class="cite" href="#s3">[3]</a>, and a common target is keeping p95 jitter under 30 ms.<a class="cite" href="#s2">[2]</a></p>
       <p>For video, loss handling ties into the quality layers. If loss persists, sending a lower layer to cut the volume works better than retransmitting piece by piece. In real designs, bandwidth estimation, layer selection and loss handling are therefore tuned together.</p>
       <div class="engawa"><span class="tag">In engawa</span>
-        Opus is rewritten for low latency (<code>rtc/sdp.ts</code>): 20 ms packets (<code>ptime=20</code>), in-band FEC on, and DTX off (to avoid losing the first few frames when someone starts talking). From tier 2 up, audio is sent twice with Opus RED. The jitter buffer starts at a low-latency 100 ms, widens to 150 / 220 / 300 ms according to measured jitter, and shrinks back once things calm down.
+        Opus is rewritten for low latency (<code>rtc/sdp.ts</code>): 20 ms packets (<code>ptime=20</code>), in-band FEC on, and DTX off (to avoid losing the first few frames when someone starts talking). RED (sending audio twice) is not used: on bad connections it made things worse. The jitter buffer starts at a low-latency 100 ms, widens to 150 / 220 / 300 ms according to measured jitter, and shrinks back once things calm down.
       </div>
     </section>
 
@@ -523,7 +523,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>Neural noise suppression can remove steady noise such as air conditioning or keyboards. Sudden sounds — a passing motorbike, birdsong, household noise — tend to slip through. So it is paired with a voice gate that <b>silences the microphone completely while you are not speaking</b>. The VAD that RNNoise already outputs can drive the decision, so no extra model is needed.</p>
 
       <div class="engawa"><span class="tag">In engawa</span>
-        <b>Delivery</b>: Opus is mono, 20 ms, with in-band FEC on and DTX off, and RED is added when the connection degrades (tier 2 and up). On the mesh path audio is capped at 64 kbps. On the SFU path audio has the highest send priority, and video is cut first under congestion. On reconnect, everyone's microphones are received first in one batch, and at tier 3 video reception stops so the whole download goes to audio.
+        <b>Delivery</b>: Opus is mono, 20 ms, with in-band FEC on and DTX off (no RED). On the mesh path audio is capped at 64 kbps. On the SFU path audio has the highest send priority, and video is cut first under congestion. On reconnect, everyone's microphones are received first in one batch, and at tier 3 video reception stops so the whole download goes to audio.
         <br><br>
         <b>Noise suppression</b> (on by default): audio first goes through the browser's built-in echo cancellation, noise suppression and AGC, then through RNNoise (WASM) running in engawa's own AudioWorklet. RNNoise's output then goes through a 7 kHz low-pass (8th-order Butterworth, 48 dB/octave): on some PCs the built-in mic picks up a high-pitched electrical whine (coil whine) that slips through the gate along with the voice as a glassy ringing. The whine tends to sit just above the cutoff (8.35 kHz in one measurement), hence the steep slope. Everything up to 7 kHz is the HD voice (wideband) band, so the voice barely changes. The voice gate is configured as follows.
         <ul style="margin:8px 0 6px">
@@ -678,7 +678,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <tr><td>SVC</td><td>No (VP8, to avoid breaking simulcast layers)</td></tr>
           <tr><td>Receiver-side layer selection</td><td>Tile width, off-screen, background tab, joining a meeting room</td></tr>
           <tr><td>Sender adaptation</td><td>Gradual degradation across tiers 0–3</td></tr>
-          <tr><td>Loss handling</td><td>Opus in-band FEC, RED from tier 2</td></tr>
+          <tr><td>Loss handling</td><td>Opus in-band FEC</td></tr>
           <tr><td>Jitter buffer</td><td>Auto-adjusted between 100 and 300 ms</td></tr>
           <tr><td>Audio first</td><td>Highest send priority. Microphones received first on reconnect</td></tr>
           <tr><td>Screen sharing</td><td>contentHint=detail, resolution first, one stream at 2 Mbps, 1920px, 15 fps (SFU)</td></tr>

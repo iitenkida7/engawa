@@ -410,7 +410,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <thead><tr><th></th><th>両方の経路</th><th>メッシュだけ</th><th>SFU だけ</th></tr></thead>
           <tbody>
             <tr><td class="num">tier 1</td><td>—</td><td>カメラ上限を 60%、画面共有を 70% に</td><td>—</td></tr>
-            <tr><td class="num">tier 2</td><td>音声を冗長化（Opus RED）</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>受けるカメラの段を h までに</td></tr>
+            <tr><td class="num">tier 2</td><td>—</td><td>カメラを 120kbps・15fps・半分の解像度に</td><td>受けるカメラの段を h までに</td></tr>
             <tr><td class="num">tier 3</td><td>カメラを自動停止</td><td>—</td><td>映像の受信を止め、音声だけ受ける</td></tr>
           </tbody>
         </table></div>
@@ -433,7 +433,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>音声コーデックの Opus は、自前で FEC（in-band FEC）、欠けた音を推測で埋める PLC、無音時に送信をほぼ止める DTX を持っています。<a class="cite" href="#s3">[3]</a>音声は損失率 2% を超えると聞き取りに影響し始め、5% を超えると FEC では埋めきれなくなるとされています。<a class="cite" href="#s2">[2]</a>ジッタバッファは一般に 150〜200ms 程度<a class="cite" href="#s3">[3]</a>で、ジッタの p95 を 30ms 未満に保つのが目安とされています。<a class="cite" href="#s2">[2]</a></p>
       <p>映像では、損失への対策が画質の段とつながります。損失が続くなら、細かく再送するより段を下げて送る量自体を減らすほうが効きます。そのため、実際の設計では帯域推定・段の選択・損失対策を一体で調整することになります。</p>
       <div class="engawa"><span class="tag">engawa では</span>
-        Opus を低遅延寄りに書き換えています（<code>rtc/sdp.ts</code>）。パケット長は 20ms（<code>ptime=20</code>）、in-band FEC を有効に、DTX は無効（話し始めの数フレームが欠けるのを避けるため）です。tier 2 以上では Opus RED で音声を二重に送ります。ジッタバッファは低遅延の 100ms から始め、実測のジッタに応じて 150 / 220 / 300ms まで広げ、落ち着いたら戻します。
+        Opus を低遅延寄りに書き換えています（<code>rtc/sdp.ts</code>）。パケット長は 20ms（<code>ptime=20</code>）、in-band FEC を有効に、DTX は無効（話し始めの数フレームが欠けるのを避けるため）です。RED（音声の二重送信）は回線が悪いときにかえって悪化したため使っていません。ジッタバッファは低遅延の 100ms から始め、実測のジッタに応じて 150 / 220 / 300ms まで広げ、落ち着いたら戻します。
       </div>
     </section>
 
@@ -523,7 +523,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
       <p>ニューラル型のノイズ除去は、空調やキーボードのように続く雑音は消せます。一方、通り過ぎるバイク、鳥の声、生活音のような突発的な音は残りがちです。そこで、<b>話していない間はマイクを完全に無音にする</b>ボイスゲートを組み合わせます。判定には RNNoise が出す VAD をそのまま使えるので、追加のモデルは要りません。</p>
 
       <div class="engawa"><span class="tag">engawa では</span>
-        <b>配信</b>：Opus はモノラル・20ms・in-band FEC 有効・DTX 無効で、回線が悪化する（tier 2 以上）と RED を足します。メッシュでは音声の上限を 64kbps にしています。SFU では音声の送信優先度を最も高くし、混雑時は映像から削ります。再接続のときは全員分のマイクを先にまとめて受け、tier 3 では映像の受信を止めて下りを音声だけに使います。
+        <b>配信</b>：Opus はモノラル・20ms・in-band FEC 有効・DTX 無効です（RED は使いません）。メッシュでは音声の上限を 64kbps にしています。SFU では音声の送信優先度を最も高くし、混雑時は映像から削ります。再接続のときは全員分のマイクを先にまとめて受け、tier 3 では映像の受信を止めて下りを音声だけに使います。
         <br><br>
         <b>ノイズキャンセル</b>（既定オン）：まずブラウザ内蔵のエコー除去・ノイズ抑制・AGC を通し、その後ろで RNNoise（WASM）を自前の AudioWorklet で動かします。RNNoise の出力には 7kHz のローパス（8 次バターワース、48dB/オクターブ）をかけます。PC によっては内蔵マイクが電気的な高い音（コイル鳴き）を拾い、声と一緒にゲートを抜けてガラスのような響きになるためです。鳴きはカットオフのすぐ上（実測で 8.35kHz）に出やすいため急峻なフィルタにしています。7kHz までは HD ボイス（ワイドバンド）の帯域なので、声はほとんど変わりません。ボイスゲートの設定は次のとおりです。
         <ul style="margin:8px 0 6px">
@@ -678,7 +678,7 @@ svg .mono { font-family: var(--f-mono); font-size: 11px; }
           <tr><td>SVC</td><td>なし（simulcast の段が壊れるのを避けて VP8）</td></tr>
           <tr><td>受け手による段の選択</td><td>タイル幅・画面外・裏タブ・会議室の入室時</td></tr>
           <tr><td>送り手の適応</td><td>tier 0〜3 の段階的な劣化</td></tr>
-          <tr><td>損失対策</td><td>Opus in-band FEC、tier 2 以上で RED</td></tr>
+          <tr><td>損失対策</td><td>Opus in-band FEC</td></tr>
           <tr><td>ジッタバッファ</td><td>100〜300ms で自動調整</td></tr>
           <tr><td>音声の優先</td><td>送信優先度は最高。再接続時はマイクを先に受ける</td></tr>
           <tr><td>画面共有</td><td>contentHint=detail、解像度優先、1 本・2Mbps・1920px・15fps（SFU）</td></tr>
