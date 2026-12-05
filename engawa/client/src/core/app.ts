@@ -1553,7 +1553,11 @@ export class App {
     // Alone on the open floor with media on (#426): runs after update() so it
     // sees this frame's position and call group.
     this.tickAloneMedia(nowMs);
-    if (render) {
+    // The immersive meeting view covers the map with an opaque backdrop. Drawing
+    // it anyway cost a full-viewport redraw per frame for a whole meeting —
+    // someone is always speaking, which defeats the renderer's own idle skip —
+    // on the same thread that has every tile to lay out and paint.
+    if (render && !this.view.mapCovered()) {
       const dest = this.movement.destination;
       // Show the media-reach ring only while we're actually publishing something.
       const mediaActive = this.media.micOn || this.media.camOn || this.media.screenOn;

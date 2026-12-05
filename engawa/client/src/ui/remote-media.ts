@@ -1063,6 +1063,11 @@ export class RemoteMediaView {
     this.layout.setLayoutMode(mode);
   }
 
+  // Whether the immersive meeting view covers the map (see isMeetingCovering).
+  mapCovered(): boolean {
+    return this.layout.isMeetingCovering();
+  }
+
   // Enters/leaves the immersive meeting layout (issue #263). The App calls this
   // every frame with whether the local user is standing in a meeting-room zone;
   // it no-ops when unchanged.

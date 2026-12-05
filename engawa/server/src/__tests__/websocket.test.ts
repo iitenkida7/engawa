@@ -1000,6 +1000,39 @@ describe('createWebSocketHandler — SFU grouping', () => {
     expect(a.data.sfuTracks).toEqual([{ kind: 'mic', trackName: 'a-mic' }]);
   });
 
+  test('a directory announced in an earlier SFU call is not handed to the next group', () => {
+    const a = joinAt(100, 100);
+    const b = joinAt(140, 100);
+    deliver(handler, a, {
+      type: 'sfu-publish',
+      sessionId: 'sess-a',
+      tracks: [{ kind: 'mic', trackName: 'mic' }],
+    });
+    // b walks off: a is alone again (mesh) and closes its SFU session.
+    b.data.lastGroupAt = 0;
+    deliver(handler, b, { type: 'move', x: 900, y: 100, vx: 0, vy: 0, zoneId: null });
+    const ga = lastGroupUpdate(a);
+    expect(ga?.type === 'group-update' && ga.method).toBe('mesh');
+    expect(a.data.sfuSessionId).toBeNull();
+
+    // A newcomer must not be told to pull a's dead session.
+    const c = joinAt(140, 100);
+    expect(c.sent.find((m) => m.type === 'sfu-peer-tracks')).toBeUndefined();
+  });
+
+  test('going away drops the announced directory', () => {
+    const a = joinAt(500, 500, 'meeting-1');
+    joinAt(600, 600, 'meeting-1');
+    deliver(handler, a, {
+      type: 'sfu-publish',
+      sessionId: 'sess-a',
+      tracks: [{ kind: 'mic', trackName: 'mic' }],
+    });
+    deliver(handler, a, { type: 'status', status: 'away', isMuted: true, isVideoOn: false });
+    expect(a.data.sfuSessionId).toBeNull();
+    expect(a.data.sfuTracks).toEqual([]);
+  });
+
   test('a late joiner learns an existing member already-published tracks', () => {
     const a = joinAt(500, 500, 'meeting-1');
     deliver(handler, a, {

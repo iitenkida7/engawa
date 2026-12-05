@@ -3,15 +3,18 @@
 // setInterval to >=1s), which freezes any canvas.captureStream track built from
 // the callback's output — the outgoing camera when a virtual background is on
 // (media/vbg.ts) and the recording composite (media/compositor.ts). So: use rAF
-// while visible for smooth, vsync-aligned frames, and fall back to a setInterval
-// timer while hidden to keep the stream alive. Same problem core/background-ticker
-// solves for the game loop; this is the media-pipeline equivalent.
+// while visible for smooth, vsync-aligned frames, and while hidden tick from the
+// same Worker timer the game loop uses (core/background-ticker): a main-thread
+// setInterval is itself throttled to ~1fps in a hidden tab, so a presenter who
+// put their slides in front sent a camera that looked frozen to the whole room.
+// A plain timer remains only as the fallback where a Worker cannot be created.
 //
 // The callback always receives a performance.now()-based timestamp, so an
 // existing FPS throttle inside it keeps working across the visible/hidden handover.
 export class FrameDriver {
   private raf = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private worker: Worker | null = null;
   private running = false;
   private onVisibility = () => this.resync();
 
@@ -33,6 +36,26 @@ export class FrameDriver {
     document.removeEventListener('visibilitychange', this.onVisibility);
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
+    this.stopHiddenTicks();
+  }
+
+  private startHiddenTicks(): void {
+    if (this.worker || this.timer !== null) return;
+    try {
+      const worker = new Worker(new URL('../core/background-ticker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = () => this.tick(performance.now());
+      worker.postMessage({ intervalMs: this.intervalMs });
+      this.worker = worker;
+    } catch {
+      this.timer = setInterval(() => this.tick(performance.now()), this.intervalMs);
+    }
+  }
+
+  private stopHiddenTicks(): void {
+    this.worker?.terminate();
+    this.worker = null;
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
   }
@@ -46,14 +69,9 @@ export class FrameDriver {
         cancelAnimationFrame(this.raf);
         this.raf = 0;
       }
-      if (this.timer === null) {
-        this.timer = setInterval(() => this.tick(performance.now()), this.intervalMs);
-      }
+      this.startHiddenTicks();
     } else {
-      if (this.timer !== null) {
-        clearInterval(this.timer);
-        this.timer = null;
-      }
+      this.stopHiddenTicks();
       if (!this.raf) this.rafLoop();
     }
   }

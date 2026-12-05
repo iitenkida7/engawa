@@ -176,6 +176,15 @@ function broadcastGroups(
     if (c.data.groupKey === key) continue;
     c.data.groupKey = key;
     send(c, { type: 'group-update', method: g.method, members: g.memberIds });
+    if (g.method !== 'sfu') {
+      // Off the SFU: the client closes its session on this update, so the
+      // directory it announced is dead. Kept, it was handed to the members of
+      // the NEXT SFU group this client joined (before it had published there),
+      // and every one of them tried, and kept retrying, to pull tracks that no
+      // longer exist.
+      c.data.sfuSessionId = null;
+      c.data.sfuTracks = [];
+    }
     if (g.method === 'sfu') {
       // Hand this client the current track directory of the group's other
       // already-published members so it can pull them. When a member (re)joins
@@ -565,6 +574,9 @@ export function createWebSocketHandler(
           // connected and keep receiving the whole time (joined is untouched).
           if (nowAway && !wasAway) {
             ws.data.away = true;
+            // Going away closes the client's SFU session (see broadcastGroups).
+            ws.data.sfuSessionId = null;
+            ws.data.sfuTracks = [];
             // Except the sender: they stay connected and must keep their own
             // avatar — only peers drop them from view (#220).
             broadcast(
