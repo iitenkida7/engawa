@@ -124,6 +124,18 @@ class StaleSfuOpError extends Error {
   }
 }
 
+// A control-plane request that failed for good. `transient` is a failure the
+// retries are meant for (network error, timeout, 5xx, …) that simply outlasted
+// them — the link is bad, which says nothing about the session itself.
+class SfuApiError extends Error {
+  constructor(
+    message: string,
+    readonly transient: boolean,
+  ) {
+    super(message);
+  }
+}
+
 export class SfuManager {
   private events: SfuEvents;
 
@@ -161,6 +173,16 @@ export class SfuManager {
   // Latest not-yet-reconciled directory per peer, drained by one queued flush.
   private pendingDirs = new Map<string, PendingDir>();
   private flushQueued = false;
+  // The directory each peer last announced, kept so a camera we stopped pulling
+  // (pausedCams) can be pulled again without waiting for a new announcement.
+  private peerDirs = new Map<string, { sessionId: string; tracks: SfuTrack[] }>();
+  // Peers whose camera nobody can see right now (tile laid out of view, tab
+  // hidden): not pulled at all, so it costs no downlink and no decoder. The
+  // App's wish rather than transport state, so it survives closeAll.
+  private pausedCams = new Set<string>();
+  // Layer requests not yet sent (remote key → rid), drained by one queued op.
+  private pendingLayers = new Map<string, string>();
+  private layerFlushQueued = false;
 
   // Serializes every renegotiation against the single PC.
   private opChain: Promise<void> = Promise.resolve();
@@ -250,8 +272,20 @@ export class SfuManager {
     this.reopen();
     const seq = (this.peerDirSeq.get(userId) ?? 0) + 1;
     this.peerDirSeq.set(userId, seq);
+    this.peerDirs.set(userId, { sessionId, tracks });
     this.pendingDirs.set(userId, { sessionId, tracks, seq, retry: 0 });
     this.scheduleFlush();
+  }
+
+  // Stop (or resume) pulling one peer's camera. A paused camera is dropped like
+  // one the peer turned off and left out of every later reconcile; resuming
+  // pulls it again from the peer's last directory. Audio is never paused.
+  setCamPaused(userId: string, paused: boolean) {
+    if (this.pausedCams.has(userId) === paused) return;
+    if (paused) this.pausedCams.add(userId);
+    else this.pausedCams.delete(userId);
+    const dir = this.peerDirs.get(userId);
+    if (dir) this.setPeerTracks(userId, dir.sessionId, dir.tracks);
   }
 
   private scheduleFlush() {
@@ -288,7 +322,10 @@ export class SfuManager {
         }
       }
       this.peerSessions.set(userId, dir.sessionId);
-      const r = reconcilePeerTracks(userId, dir.tracks, this.remoteTracks.keys());
+      const wanted = this.pausedCams.has(userId)
+        ? dir.tracks.filter((t) => t.kind !== 'cam')
+        : dir.tracks;
+      const r = reconcilePeerTracks(userId, wanted, this.remoteTracks.keys());
       for (const t of r.toPull) toPull.push({ userId, sessionId: dir.sessionId, ...t });
       toDrop.push(...r.toDrop);
     }
@@ -343,6 +380,8 @@ export class SfuManager {
   removePeer(userId: string) {
     this.peerDirSeq.delete(userId);
     this.pendingDirs.delete(userId);
+    this.peerDirs.delete(userId);
+    this.pausedCams.delete(userId);
     this.enqueue(async () => {
       this.peerSessions.delete(userId);
       for (const key of [...this.remoteTracks.keys()]) {
@@ -392,24 +431,45 @@ export class SfuManager {
   // (issue #78: small tiles take the half layer to save downlink). No-op unless
   // the rid actually changes; returns whether it did, so the UI can blame the
   // next moment's frozen picture on the switch (#312).
+  //
+  // Requests are coalesced: a tier change or a return to the tab re-picks every
+  // camera at once, and one request per camera on the op chain made a 30-person
+  // room queue 29 round-trips ahead of the next mic pull. All changes made
+  // before the queued op runs go out as ONE tracks/update.
   setPreferredLayer(userId: string, kind: StreamKind, rid: string): boolean {
-    const entry = this.remoteTracks.get(remoteKey(userId, kind));
+    const key = remoteKey(userId, kind);
+    const entry = this.remoteTracks.get(key);
     if (!entry || entry.preferredRid === rid) return false;
     entry.preferredRid = rid;
-    this.enqueue(async () => {
-      if (!this.sessionId || !entry.mid) return;
-      try {
-        await this.api<TracksResponse>(`/${this.sessionId}/tracks/update`, 'PUT', {
-          tracks: [{ mid: entry.mid, simulcast: sfuCamSimulcast(rid) }],
-        });
-      } catch (err) {
-        // Layer selection is a downlink optimization, not call-critical: a failed
-        // tweak must not rebuild the whole SFU session, so swallow it here
-        // rather than let it reach the op-chain failure path.
-        console.warn('[sfu] preferred layer update failed', err);
-      }
-    });
+    this.pendingLayers.set(key, rid);
+    if (!this.layerFlushQueued) {
+      this.layerFlushQueued = true;
+      this.enqueue(() => this.flushLayers());
+    }
     return true;
+  }
+
+  private async flushLayers() {
+    this.layerFlushQueued = false;
+    const tracks: { mid: string; simulcast: ReturnType<typeof sfuCamSimulcast> }[] = [];
+    for (const [key, rid] of this.pendingLayers) {
+      // Skip a track dropped (or re-pulled on another rid) since it was asked.
+      const entry = this.remoteTracks.get(key);
+      if (entry?.mid && entry.preferredRid === rid) {
+        tracks.push({ mid: entry.mid, simulcast: sfuCamSimulcast(rid) });
+      }
+    }
+    this.pendingLayers.clear();
+    if (!this.sessionId || tracks.length === 0) return;
+    try {
+      await this.api<TracksResponse>(`/${this.sessionId}/tracks/update`, 'PUT', { tracks });
+    } catch (err) {
+      // Layer selection is a downlink optimization, not call-critical: a failed
+      // tweak must not rebuild the whole SFU session, so swallow it here
+      // rather than let it reach the op-chain failure path.
+      if (err instanceof StaleSfuOpError) throw err;
+      console.warn('[sfu] preferred layer update failed', err);
+    }
   }
 
   // Tear the transport down. Normally emits the same closure events the mesh
@@ -449,8 +509,13 @@ export class SfuManager {
     this.peerSessions.clear();
     this.pendingDirs.clear();
     this.flushQueued = false;
+    this.peerDirs.clear();
+    this.pendingLayers.clear();
+    this.layerFlushQueued = false;
     this.statsPrev = null;
     if (!opts.keepTiles) {
+      // Leaving the group for good (not an in-place rebuild): forget its peers.
+      this.pausedCams.clear();
       for (const userId of peerIds) this.events.onPeerClosed(userId);
     }
     return live;
@@ -676,7 +741,10 @@ export class SfuManager {
       await new Promise<void>((resolve) => setTimeout(resolve, sfuApiRetryDelayMs(attempt)));
       if (this.closed) break;
     }
-    throw new Error(`sfu api ${method} ${sessionPath}: ${detail}`);
+    throw new SfuApiError(
+      `sfu api ${method} ${sessionPath}: ${detail}`,
+      isRetryableSfuHttp(failure),
+    );
   }
 
   private sendEncodingsFor(kind: StreamKind): RTCRtpEncodingParameters[] {
@@ -719,6 +787,9 @@ export class SfuManager {
       }
       // The reused sender still carries the caps of whenever it last sent.
       await this.applySendCaps(existing.sender, kind);
+      // Also after a mute, where the directory did not change: listeners that
+      // already pull the track ignore it, and one whose pull has been failing
+      // retries at once instead of on its slow backoff.
       this.announcePublished();
       return;
     }
@@ -819,6 +890,7 @@ export class SfuManager {
   }
 
   private async unpublishStream(streamId: string) {
+    let changed = false;
     for (const lt of this.localTracks.values()) {
       if (lt.streamId !== streamId) continue;
       // Stop sending without renegotiating the whole session: replaceTrack(null)
@@ -833,9 +905,20 @@ export class SfuManager {
       } catch {
         /* noop */
       }
+      // A muted mic stays in the directory. Dropping it made every listener
+      // close its pull, and the next unmute made all of them pull and
+      // renegotiate again before a word got through — so the first second of
+      // "unmute and answer" was lost, differently for each listener. Left in
+      // place, the pulls stay up (carrying nothing: no packets are sent) and
+      // unmuting is just replaceTrack — audible at once, with no pull to wait on.
+      if (lt.kind === 'mic') {
+        lt.streamId = '';
+        continue;
+      }
       lt.published = false;
+      changed = true;
     }
-    this.announcePublished();
+    if (changed) this.announcePublished();
   }
 
   // Pull several remote tracks (any mix of peers) in ONE tracks/new request and
@@ -851,16 +934,32 @@ export class SfuManager {
     const sid = await this.ensureSession();
     const camRid = this.initialCamRid;
 
-    const resp = await this.api<TracksResponse>(`/${sid}/tracks/new`, 'POST', {
-      tracks: todo.map((i) => ({
-        location: 'remote',
-        sessionId: i.sessionId,
-        trackName: i.trackName,
-        // Only the camera is simulcast; let the SFU adapt its layer to our
-        // downlink from the first frame (issue #269).
-        ...(i.kind === 'cam' ? { simulcast: sfuCamSimulcast(camRid) } : {}),
-      })),
-    });
+    let resp: TracksResponse;
+    try {
+      resp = await this.api<TracksResponse>(`/${sid}/tracks/new`, 'POST', {
+        tracks: todo.map((i) => ({
+          location: 'remote',
+          sessionId: i.sessionId,
+          trackName: i.trackName,
+          // Only the camera is simulcast; let the SFU adapt its layer to our
+          // downlink from the first frame (issue #269).
+          ...(i.kind === 'cam' ? { simulcast: sfuCamSimulcast(camRid) } : {}),
+        })),
+      });
+    } catch (err) {
+      // The request never got through (timeouts / 5xx past every retry) while
+      // our media transport is up: the control plane is struggling, the call is
+      // not. Rebuilding here cut everyone's working audio and video to fix a
+      // pull that had not even started — and changed our session id, making the
+      // whole room re-pull us. Nothing was registered yet, so just hand the
+      // batch to the per-peer retry and keep the call running.
+      if (err instanceof SfuApiError && err.transient && pc.connectionState === 'connected') {
+        logNet('sfu-pull-deferred', { err: err.message, tracks: todo.length });
+        console.warn('[sfu] pull request failed; retrying per peer', err);
+        return todo.map((i) => ({ ...i, error: err.message }));
+      }
+      throw err;
+    }
     const reqErr = sfuErrorMessage(resp);
     if (reqErr) {
       // The whole request was refused, so which track caused it is unknown: pull

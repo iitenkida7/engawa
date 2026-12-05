@@ -337,3 +337,25 @@ export function sfuCamSimulcast(preferredRid: string) {
     ridNotAvailable: 'asciibetical',
   } as const;
 }
+
+// How long a camera must go unseen before we stop pulling it. A tile the layout
+// trimmed out of view (display:none) is dropped after a few seconds; a hidden
+// tab waits longer, so a quick glance at another window does not cost a re-pull
+// on the way back. Resuming is immediate.
+export const CAM_PAUSE_TILE_MS = 3000;
+export const CAM_PAUSE_PAGE_MS = 15_000;
+
+// Pure: whether a remote camera nobody can see should stop being pulled.
+// "Shrink, never stop" is about pictures on screen; one that is not on screen
+// only takes downlink and a decoder away from the voices. `keepAll` is set while
+// something other than the page shows or records the tiles (a recording, the
+// face window).
+export function shouldPauseCamPull(o: {
+  tileHiddenMs: number | null;
+  pageHiddenMs: number | null;
+  keepAll: boolean;
+}): boolean {
+  if (o.keepAll) return false;
+  if (o.tileHiddenMs !== null && o.tileHiddenMs >= CAM_PAUSE_TILE_MS) return true;
+  return o.pageHiddenMs !== null && o.pageHiddenMs >= CAM_PAUSE_PAGE_MS;
+}

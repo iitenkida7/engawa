@@ -1146,4 +1146,14 @@ export class RemoteMediaView {
     // (issue #269).
     return tile.container.clientWidth;
   }
+
+  // Whether a remote user's tile is laid out on screen, or null when they have
+  // no tile. False for one trimmed from a capped layout (display:none). Unlike
+  // cameraTileWidth it does not need a camera stream, so the App can tell when
+  // a tile whose camera pull it paused comes back into view.
+  tileShown(userId: string): boolean | null {
+    const tile = this.remoteTiles.get(userId);
+    if (!tile) return null;
+    return tile.container.clientWidth > 0;
+  }
 }

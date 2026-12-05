@@ -226,6 +226,10 @@ export type RtcStreamRate = {
   encodeMsPerFrame?: number; // send only
   qualityLimitationReason?: string; // send only
   packetLossPct?: number;
+  // The counts behind packetLossPct over the interval, so loss can be summed
+  // across streams instead of taking the worst of many small samples.
+  packetsLost?: number;
+  packets?: number;
   jitterMs?: number;
 };
 
@@ -278,10 +282,16 @@ export function diffRtcStats(prev: RtcSnapshot, cur: RtcSnapshot): RtcConnRates 
     const ri = cur.remoteInbound.find((x) => x.ssrc === o.ssrc);
     const rip = ri ? prev.remoteInbound.find((x) => x.ssrc === o.ssrc) : undefined;
     let packetLossPct: number | undefined;
+    let packetsLost: number | undefined;
+    let packets: number | undefined;
     if (ri && rip && p) {
       const lost = Math.max(0, ri.packetsLost - rip.packetsLost);
       const sent = Math.max(0, o.packetsSent - p.packetsSent);
-      if (sent > 0) packetLossPct = round1((lost / sent) * 100);
+      if (sent > 0) {
+        packetLossPct = round1((lost / sent) * 100);
+        packetsLost = lost;
+        packets = sent;
+      }
     }
     streams.push({
       dir: 'send',
@@ -294,6 +304,8 @@ export function diffRtcStats(prev: RtcSnapshot, cur: RtcSnapshot): RtcConnRates 
       resolution: o.frameWidth && o.frameHeight ? `${o.frameWidth}x${o.frameHeight}` : undefined,
       codec: o.codec,
       packetLossPct,
+      packetsLost,
+      packets,
       jitterMs: ri?.jitter !== undefined ? round1(ri.jitter * 1000) : undefined,
     });
   }
@@ -307,10 +319,16 @@ export function diffRtcStats(prev: RtcSnapshot, cur: RtcSnapshot): RtcConnRates 
     }
     // Receive-side loss: lost / (lost + received) over the interval.
     let packetLossPct: number | undefined;
+    let packetsLost: number | undefined;
+    let packets: number | undefined;
     if (p) {
       const lost = Math.max(0, o.packetsLost - p.packetsLost);
       const recv = Math.max(0, o.packetsReceived - p.packetsReceived);
-      if (lost + recv > 0) packetLossPct = round1((lost / (lost + recv)) * 100);
+      if (lost + recv > 0) {
+        packetLossPct = round1((lost / (lost + recv)) * 100);
+        packetsLost = lost;
+        packets = lost + recv;
+      }
     }
     streams.push({
       dir: 'recv',
@@ -322,6 +340,8 @@ export function diffRtcStats(prev: RtcSnapshot, cur: RtcSnapshot): RtcConnRates 
       resolution: o.frameWidth && o.frameHeight ? `${o.frameWidth}x${o.frameHeight}` : undefined,
       codec: o.codec,
       packetLossPct,
+      packetsLost,
+      packets,
       jitterMs: o.jitter !== undefined ? round1(o.jitter * 1000) : undefined,
     });
   }
@@ -337,15 +357,20 @@ export function diffRtcStats(prev: RtcSnapshot, cur: RtcSnapshot): RtcConnRates 
 
 // One compact call-quality sample across every active connection, taken on a
 // slow cadence by the App and (a) appended to the connection log (#182) and
-// (b) fed to the bandwidth adaptation (#185). Worst-case aggregation on the
-// health signals: one bad peer is what the user experiences, and for our own
-// uplink the bottleneck link is the binding constraint.
+// (b) fed to the bandwidth adaptation (#185). RTT and the uplink estimate take
+// the worst connection (the bottleneck link is the binding constraint). Loss is
+// summed over every stream of a direction: a big meeting has dozens of small
+// streams (a q camera layer is ~60 packets per sample), and the worst of many
+// tiny samples reads 5% off two lost packets — which dropped the whole room to
+// the smallest layer on a healthy link. Jitter is the worst AUDIO stream that
+// is actually flowing: it sets the voice playout delay, so one jittery video
+// layer (or a muted mic's stale reading) must not delay everyone's voice.
 export type QualitySample = {
   conns: number;
   rttMs?: number; // worst (max) RTT across connections
-  sendLossPct?: number; // worst send-side loss (from remote-inbound reports)
-  recvLossPct?: number; // worst receive-side loss
-  recvJitterMs?: number; // worst receive-side jitter
+  sendLossPct?: number; // send-side loss over all streams (remote-inbound reports)
+  recvLossPct?: number; // receive-side loss over all streams
+  recvJitterMs?: number; // worst jitter among flowing received audio
   sendKbps: number; // total uplink actually in flight
   recvKbps: number; // total downlink actually in flight
   availableOutgoingKbps?: number; // min across conns (uplink bottleneck estimate)
@@ -363,21 +388,26 @@ export function summarizeConnQuality(conns: RtcConn[]): QualitySample {
     v === undefined ? cur : cur === undefined ? v : Math.max(cur, v);
   const minOf = (cur: number | undefined, v: number | undefined) =>
     v === undefined ? cur : cur === undefined ? v : Math.min(cur, v);
+  const send = { lost: 0, packets: 0 };
+  const recv = { lost: 0, packets: 0 };
   for (const c of conns) {
     q.rttMs = maxOf(q.rttMs, c.rttMs);
     q.availableOutgoingKbps = minOf(q.availableOutgoingKbps, c.availableOutgoingKbps);
     for (const s of c.streams) {
+      const dir = s.dir === 'send' ? send : recv;
+      dir.lost += s.packetsLost ?? 0;
+      dir.packets += s.packets ?? 0;
       if (s.dir === 'send') {
         q.sendKbps += s.kbps;
-        q.sendLossPct = maxOf(q.sendLossPct, s.packetLossPct);
         if (s.qualityLimitationReason === 'cpu') q.cpuLimited = true;
       } else {
         q.recvKbps += s.kbps;
-        q.recvLossPct = maxOf(q.recvLossPct, s.packetLossPct);
-        q.recvJitterMs = maxOf(q.recvJitterMs, s.jitterMs);
+        if (s.kind === 'audio' && s.kbps > 0) q.recvJitterMs = maxOf(q.recvJitterMs, s.jitterMs);
       }
     }
   }
+  if (send.packets > 0) q.sendLossPct = round1((send.lost / send.packets) * 100);
+  if (recv.packets > 0) q.recvLossPct = round1((recv.lost / recv.packets) * 100);
   q.sendKbps = round1(q.sendKbps);
   q.recvKbps = round1(q.recvKbps);
   return q;

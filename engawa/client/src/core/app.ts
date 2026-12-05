@@ -46,6 +46,7 @@ import {
   computeSfuCamRid,
   initialSfuCamRid,
   isHeldSpeaking,
+  shouldPauseCamPull,
 } from '@/rtc/cam-bitrate';
 import { diagnoseConns, peerQualityRows } from '@/rtc/diag';
 import { MeshRecovery } from '@/rtc/mesh-recovery';
@@ -259,6 +260,9 @@ export class App {
   // reload starts fresh on purpose.
   private myResumeToken: string | null = null;
 
+  // When the tab / each remote tile went out of view (see updateCamPulls).
+  private pageHiddenSince: number | null = null;
+  private tileHiddenSince = new Map<string, number>();
   // Throttle for SFU simulcast layer re-selection (see updateSfuLayers).
   private lastLayerUpdate = 0;
   // Throttle + last-sent value for the behind-a-wall report (see updateOcclusion).
@@ -2147,6 +2151,7 @@ export class App {
   // is cheap to call on a slow cadence from the loop.
   private updateSfuLayers() {
     if (this.currentMethod !== 'sfu') return;
+    this.updateCamPulls();
     for (const userId of this.sfuMembers) {
       if (userId === this.myId) continue;
       const width = this.view.cameraTileWidth(userId);
@@ -2164,6 +2169,33 @@ export class App {
       });
       if (this.sfu.setPreferredLayer(userId, 'cam', rid)) this.view.noteLayerSwitch(userId);
     }
+  }
+
+  // Stop pulling cameras nobody can see — a tile the layout trimmed out of
+  // view, or every tile once the tab has been hidden a while — and pull them
+  // again the moment they are back (see shouldPauseCamPull). Audio always stays.
+  private updateCamPulls() {
+    const now = performance.now();
+    if (!document.hidden) this.pageHiddenSince = null;
+    else this.pageHiddenSince ??= now;
+    const keepAll = this.recorder.recording || this.view.facePipOpen();
+    const hiddenSince = new Map<string, number>();
+    for (const userId of this.sfuMembers) {
+      if (userId === this.myId) continue;
+      if (this.view.tileShown(userId) === false) {
+        hiddenSince.set(userId, this.tileHiddenSince.get(userId) ?? now);
+      }
+      const since = hiddenSince.get(userId);
+      this.sfu.setCamPaused(
+        userId,
+        shouldPauseCamPull({
+          tileHiddenMs: since === undefined ? null : now - since,
+          pageHiddenMs: this.pageHiddenSince === null ? null : now - this.pageHiddenSince,
+          keepAll,
+        }),
+      );
+    }
+    this.tileHiddenSince = hiddenSince;
   }
 }
 
