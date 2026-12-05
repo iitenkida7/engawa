@@ -84,10 +84,11 @@ export type SfuEvents = {
   onConnected: () => void;
 };
 
-// `published` is false while the track is in the directory we announce to peers
-// and true otherwise. An unpublished entry is kept (not deleted) so its
+// `published` is true while the track is in the directory we announce to peers
+// and false otherwise. An unpublished entry is kept (not deleted) so its
 // transceiver / Cloudflare track slot can be reused on the next publish of the
-// same kind — see pushTrack / unpublishStream (issue #150).
+// same kind — see pushTrack / unpublishStream (issue #150). The mic slot reserved
+// with the first video push starts out as such an unpublished entry.
 type LocalEntry = {
   kind: StreamKind;
   trackName: string;
@@ -139,7 +140,7 @@ export class SfuManager {
   private generation = 0;
   private opGen = 0;
 
-  // Our published tracks, keyed by trackName.
+  // Our pushed tracks (published or idle, incl. the reserved mic slot), keyed by trackName.
   private localTracks = new Map<string, LocalEntry>();
   // Remote tracks we've pulled, keyed by `${userId}/${kind}`.
   private remoteTracks = new Map<string, RemoteEntry>();
@@ -225,6 +226,8 @@ export class SfuManager {
       // Normally a switch is between two live streams (entry stays published), but
       // if the kind had been unpublished, re-announce so peers pull it again.
       if (!entry.published) {
+        // A reserved slot was never tuned (it had no track), so tune it now.
+        await tuneSfuSender(entry.sender, kind, track);
         entry.published = true;
         this.announcePublished();
       }

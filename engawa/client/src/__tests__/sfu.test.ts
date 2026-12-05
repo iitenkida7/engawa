@@ -398,6 +398,60 @@ describe('SfuManager reserved mic slot (mic on while the camera is live)', () =>
     expect(events.onFailed).not.toHaveBeenCalled();
   });
 
+  it('a slot the SFU rejects is not kept: the mic later pushes fresh', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/sessions/new')) return jsonRes({ sessionId: 'sess-1' });
+      if (u.includes('/tracks/new')) {
+        return jsonRes({
+          sessionDescription: { type: 'answer', sdp: 'v=0\r\n' },
+          tracks: requestedTracks(init).map((t) =>
+            t.trackName === 'mic'
+              ? { trackName: 'mic', errorCode: 'rejected' }
+              : { trackName: t.trackName, mid: String(nextMid++) },
+          ),
+        });
+      }
+      if (u.includes('/api/turn-credentials')) return jsonRes([]);
+      return jsonRes({});
+    });
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    let published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const pc = createdPcs[0];
+    fetchMock.mockClear();
+
+    published = waitPublish();
+    sfu.addLocalStream(makeStream('mic'), 'mic');
+    await published;
+
+    // The rejected slot was not reused: the mic took a transceiver of its own.
+    expect(pc.reservedSlots[0]._replaced()).toEqual([]);
+    const repush = fetchMock.mock.calls.find((c) => String(c[0]).includes('/tracks/new'));
+    expect(requestedTracks(repush?.[1] as RequestInit).map((t) => t.trackName)).toEqual(['mic']);
+    expect(events.onFailed).not.toHaveBeenCalled();
+  });
+
+  it('a device switch that fills the reserved slot still tunes the mic', async () => {
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events);
+    let published = waitPublish();
+    sfu.addLocalStream(makeStream('cam'), 'cam');
+    await published;
+    const pc = createdPcs[0];
+
+    published = waitPublish();
+    const mic = makeStream('mic');
+    sfu.replaceLocalStream(makeStream('mic'), mic, 'mic');
+    await published;
+
+    expect(pc.reservedSlots[0]._replaced()).toContain(mic.getAudioTracks()[0]);
+    const enc = pc.reservedSlots[0]._params().encodings[0] as { priority?: string };
+    expect(enc.priority).toBe('high');
+  });
+
   it('a mic published first reserves nothing extra', async () => {
     const { events, waitPublish } = makeEvents();
     const sfu = new SfuManager(events);
