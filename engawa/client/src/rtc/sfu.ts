@@ -33,6 +33,7 @@ import {
   sfuPullRetryDelayMs,
   sfuSessionError,
 } from '@/rtc/sfu-logic';
+import { silentAudioTrack } from '@/rtc/silence';
 import { JITTER_BUFFER_TARGET_MS, tuneReceiver, tuneSfuSender } from '@/rtc/tune';
 
 // Sentinel conn ids for the debug console. The SFU is one PC, so our published
@@ -205,8 +206,13 @@ export class SfuManager {
   // App sets it from the zone we stand in.
   private initialCamRid = SFU_CAM_DEFAULT_RID;
 
-  constructor(events: SfuEvents) {
+  // Source of the silent track that keeps a parked mic slot alive (see
+  // rtc/silence.ts); injectable for tests.
+  private silentTrack: () => MediaStreamTrack | null;
+
+  constructor(events: SfuEvents, silentTrack: () => MediaStreamTrack | null = silentAudioTrack) {
     this.events = events;
+    this.silentTrack = silentTrack;
   }
 
   // True once we have (or are creating) a session — i.e. SFU is the active path.
@@ -809,6 +815,11 @@ export class SfuManager {
             sendEncodings: this.sendEncodingsFor('mic'),
           })
         : null;
+    // The slot must carry packets from the start: Cloudflare drops a pushed
+    // track that receives none for 30 seconds, and the mic later replaceTracked
+    // into a dropped slot is heard by nobody. Silence keeps it alive.
+    const silence = micSlot ? this.silentTrack() : null;
+    if (micSlot && silence) await micSlot.sender.replaceTrack(silence);
     const tx = pc.addTransceiver(track, {
       direction: 'sendonly',
       sendEncodings: this.sendEncodingsFor(kind),
@@ -840,6 +851,9 @@ export class SfuManager {
         streamId: '',
         published: false,
       });
+    } else if (micSlot && silence) {
+      // Not kept: stop feeding a slot nothing will ever use.
+      await micSlot.sender.replaceTrack(null).catch(() => {});
     }
 
     this.localTracks.set(trackName, {
@@ -900,8 +914,12 @@ export class SfuManager {
       // slot (reclaimed when the group disbands and the session closes), so the
       // next publish of this kind reuses it via replaceTrack instead of pushing
       // a duplicate trackName (issue #150).
+      // A muted mic sends silence rather than nothing: Cloudflare drops a
+      // track that receives no packets for 30 seconds, and an unmute into a
+      // dropped track is heard by nobody (see rtc/silence.ts).
+      const idle = lt.kind === 'mic' ? this.silentTrack() : null;
       try {
-        await lt.sender.replaceTrack(null);
+        await lt.sender.replaceTrack(idle);
       } catch {
         /* noop */
       }
@@ -909,8 +927,8 @@ export class SfuManager {
       // close its pull, and the next unmute made all of them pull and
       // renegotiate again before a word got through — so the first second of
       // "unmute and answer" was lost, differently for each listener. Left in
-      // place, the pulls stay up (carrying nothing: no packets are sent) and
-      // unmuting is just replaceTrack — audible at once, with no pull to wait on.
+      // place, the pulls stay up (carrying only silence) and unmuting is just
+      // replaceTrack — audible at once, with no pull to wait on.
       if (lt.kind === 'mic') {
         lt.streamId = '';
         continue;
