@@ -33,6 +33,7 @@ import {
   sfuPullRetryDelayMs,
   sfuSessionError,
 } from '@/rtc/sfu-logic';
+import { silentAudioTrack } from '@/rtc/silence';
 import { JITTER_BUFFER_TARGET_MS, tuneReceiver, tuneSfuSender } from '@/rtc/tune';
 
 // Sentinel conn ids for the debug console. The SFU is one PC, so our published
@@ -205,8 +206,13 @@ export class SfuManager {
   // App sets it from the zone we stand in.
   private initialCamRid = SFU_CAM_DEFAULT_RID;
 
-  constructor(events: SfuEvents) {
+  // Source of the silent track that keeps a parked mic slot alive (see
+  // rtc/silence.ts); injectable for tests.
+  private silentTrack: () => MediaStreamTrack | null;
+
+  constructor(events: SfuEvents, silentTrack: () => MediaStreamTrack | null = silentAudioTrack) {
     this.events = events;
+    this.silentTrack = silentTrack;
   }
 
   // True once we have (or are creating) a session — i.e. SFU is the active path.
@@ -809,6 +815,11 @@ export class SfuManager {
             sendEncodings: this.sendEncodingsFor('mic'),
           })
         : null;
+    // The slot must carry packets from the start: Cloudflare drops a pushed
+    // track whose first packet has not arrived within 30 seconds, and the mic
+    // later replaceTracked into a dropped slot is heard by nobody.
+    const silence = micSlot ? this.silentTrack() : null;
+    if (micSlot && silence) await micSlot.sender.replaceTrack(silence);
     const tx = pc.addTransceiver(track, {
       direction: 'sendonly',
       sendEncodings: this.sendEncodingsFor(kind),
@@ -840,6 +851,9 @@ export class SfuManager {
         streamId: '',
         published: false,
       });
+    } else if (micSlot && silence) {
+      // Not kept: stop feeding a slot nothing will ever use.
+      await micSlot.sender.replaceTrack(null).catch(() => {});
     }
 
     this.localTracks.set(trackName, {
@@ -911,6 +925,9 @@ export class SfuManager {
       // "unmute and answer" was lost, differently for each listener. Left in
       // place, the pulls stay up (carrying nothing: no packets are sent) and
       // unmuting is just replaceTrack — audible at once, with no pull to wait on.
+      // Sending nothing is safe here: a track that has carried media once
+      // survives a long pause on Cloudflare (measured: 10 minutes), unlike a
+      // slot that never sent a packet (see rtc/silence.ts).
       if (lt.kind === 'mic') {
         lt.streamId = '';
         continue;
