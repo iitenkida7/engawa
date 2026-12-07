@@ -1041,9 +1041,10 @@ export class App {
     }
   }
 
-  // True when anything we capture is live. Reading MediaManager directly (the
-  // same getters the toolbar uses) keeps this honest about the device state
-  // rather than about which buttons look pressed.
+  // True when anything we capture is being sent. Reading MediaManager directly
+  // (the same getters the toolbar uses) keeps this honest about what is live
+  // rather than about which buttons look pressed. A muted-but-held mic is not
+  // live; tickAloneMedia releases it separately.
   private anyLocalMediaOn(): boolean {
     return this.media.micOn || this.media.camOn || this.media.screenOn;
   }
@@ -1830,6 +1831,10 @@ export class App {
   // desk keep broadcasting. Rooms, 1-on-1s, booths, the hanare, the lounges and
   // the team areas are exempt: callZoneAt reports a non-null id for all of them.
   private tickAloneMedia(now: number) {
+    // A muted mic is only held open so unmuting doesn't cut the voices we're
+    // hearing. With nobody in the call there is nothing to protect: close the
+    // device so the OS mic indicator (and a headset's call mode) goes away.
+    if (this.inProximity.size === 0) this.toolbar.releaseHeldMic();
     const alone = isAloneWithMediaOn({
       anyMediaOn: this.anyLocalMediaOn(),
       callZoneId: this.me ? callZoneAt(this.me.x, this.me.y) : null,
@@ -1928,9 +1933,8 @@ export class App {
 
   private async startTranscribing() {
     const streams = this.view.getRemoteMicStreams();
-    if (this.media.micStream) {
-      streams.push({ userId: this.myId, stream: this.media.micStream });
-    }
+    const mic = this.media.liveMicStream;
+    if (mic) streams.push({ userId: this.myId, stream: mic });
     if (streams.length === 0) {
       this.toasts.error(t('transcript.needsMic'));
       return;
@@ -2108,7 +2112,8 @@ export class App {
   }
 
   private publishLocalToSfu() {
-    if (this.media.micStream) this.sfu.addLocalStream(this.media.micStream, 'mic');
+    const mic = this.media.liveMicStream;
+    if (mic) this.sfu.addLocalStream(mic, 'mic');
     if (this.media.camStream) this.sfu.addLocalStream(this.media.camStream, 'cam');
     if (this.media.screenStream) this.sfu.addLocalStream(this.media.screenStream, 'screen');
   }
@@ -2142,7 +2147,7 @@ export class App {
   }
 
   private hasSfuWork(): boolean {
-    if (this.media.micStream || this.media.camStream || this.media.screenStream) return true;
+    if (this.media.liveMicStream || this.media.camStream || this.media.screenStream) return true;
     for (const [id, dir] of this.sfuDirectory) {
       if (this.sfuMembers.has(id) && dir.tracks.length > 0) return true;
     }

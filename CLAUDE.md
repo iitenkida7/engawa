@@ -158,7 +158,7 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   画面共有は SFU でも単一レイヤ（2Mbps / 長辺 1920px / 15fps #324）で simulcast しない。取り込み（`getDisplayMedia`）自体も
   `SCREEN_CAPTURE_CONSTRAINTS` で長辺 1920px・15fps に抑え、高解像度ディスプレイの無駄な取り込み・縮小を避ける。
 - `rtc/sdp.ts` — Opus を低レイテンシ寄りにチューニングする offer/answer 変換（ptime=20, in-band FEC など）。
-- `media/media.ts` — マイク/カメラ/画面共有ストリーム管理。`media/recorder.ts` — ブラウザ内録画。
+- `media/media.ts` — マイク/カメラ/画面共有ストリーム管理。**マイク OFF は通話相手がいる間キャプチャを閉じず**（`muteMic`。送信は止める）、ON で開き直さない（開き直すと再生中の相手の声が一瞬途切れるため）。相手がいなくなったら `App` が解放する。`media/recorder.ts` — ブラウザ内録画。
 - `media/noise.ts` — マイクのノイズ除去（既定オン）。自前の AudioWorklet（`media/noise-worklet.ts`）で RNNoise の WASM
   （`@sapphi-red/web-noise-suppressor` 同梱のビルドを `media/rnnoise-wasm.ts` で直接駆動）を回し、RNNoise が毎フレーム返す
   **発話確率（VAD）で話していない間を完全に無音にするボイスゲート**（`media/voice-gate.ts`。純粋ロジック）をかける。

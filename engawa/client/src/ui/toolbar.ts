@@ -162,11 +162,13 @@ export class ToolbarController {
     // OS/browser "stop sharing" routes through the same teardown as the button.
     this.media.onScreenEnded((old) => this.afterScreenStopped(old));
     // A mic/cam that died on its own (unplugged, Bluetooth dropped — #200) gets
-    // the same teardown as the OFF button, so neither we nor peers keep showing
-    // a live-but-silent device, and the user learns why it switched off.
-    this.media.onDeviceEnded((kind, old) => {
-      if (kind === 'mic') this.afterMicStopped(old);
+    // the same teardown as a full stop, so neither we nor peers keep showing
+    // a live-but-silent device, and the user learns why it switched off. A
+    // muted held mic (wasLive=false) was already off: clean up quietly.
+    this.media.onDeviceEnded((kind, old, wasLive) => {
+      if (kind === 'mic') this.afterMicStopped(old, wasLive);
       else this.rtc.removeLocalStream(old);
+      if (!wasLive) return;
       this.broadcastStatus();
       this.toasts.error(t(kind === 'mic' ? 'toolbar.micLost' : 'toolbar.camLost'));
     });
@@ -207,11 +209,15 @@ export class ToolbarController {
     const target = !this.media.micOn;
     this.setMicVisual(target);
     if (!target) {
-      // Silence only — the capture stays open so the next ON doesn't make the
+      // Stop sending but keep the capture open, so the next ON doesn't make the
       // browser rebuild its audio I/O and cut the remote voices (see muteMic).
+      const held = this.media.micStream;
       this.media.muteMic();
-    } else if (!this.media.unmuteMic()) {
-      await this.startMic();
+      if (held) this.rtc.removeLocalStream(held);
+    } else {
+      const held = this.media.unmuteMic();
+      if (held) this.rtc.addLocalStream(held, 'mic');
+      else await this.startMic();
     }
     this.refresh();
     this.broadcastStatus();
@@ -301,13 +307,20 @@ export class ToolbarController {
     }
   }
   private stopMic() {
+    const wasLive = this.media.micOn;
     const old = this.media.disableMic();
-    if (old) this.afterMicStopped(old);
+    if (old) this.afterMicStopped(old, wasLive);
     else this.view.setLocalMicStream(null);
   }
-  // Teardown after the mic stream has stopped (OFF button or device loss).
-  private afterMicStopped(old: MediaStream) {
-    this.rtc.removeLocalStream(old);
+  // Release a muted-but-held capture (see MediaManager.muteMic): the device
+  // closes and the OS mic indicator goes out. No-op while the mic is live/off.
+  releaseHeldMic() {
+    if (this.media.micStream && !this.media.micOn) this.stopMic();
+  }
+  // Teardown after the mic capture has stopped (full stop or device loss).
+  // A muted held mic (wasLive=false) was already unpublished.
+  private afterMicStopped(old: MediaStream, wasLive: boolean) {
+    if (wasLive) this.rtc.removeLocalStream(old);
     this.recorder.removeAudioStream(old.id);
     this.view.setLocalMicStream(null);
   }
@@ -908,7 +921,7 @@ export class ToolbarController {
     this.media.setSelectedDevice('mic', deviceId);
     // A muted-but-held capture is on the old device: release it so the next
     // ON opens the newly picked one.
-    if (this.media.micStream && !this.media.micOn) this.stopMic();
+    this.releaseHeldMic();
     if (!this.media.micOn) return;
     await this.reacquire('mic');
     this.broadcastStatus();
@@ -1015,7 +1028,7 @@ export class ToolbarController {
     this.media.setNoiseSuppression(!this.media.noiseSuppression);
     this.persistNoiseSetting();
     // Same as a device switch: drop a muted held capture, re-acquire a live one.
-    if (this.media.micStream && !this.media.micOn) this.stopMic();
+    this.releaseHeldMic();
     if (this.media.micOn) await this.reacquire('mic');
   }
 

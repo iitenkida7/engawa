@@ -90,7 +90,9 @@ export class MediaManager {
   // Notified when a live mic/cam capture ends on its own (device unplugged,
   // Bluetooth headset dropped, OS revoked access — issue #200), with the kind
   // and the just-stopped stream, so the owner can run the button's OFF teardown.
-  private deviceEndedHandler: ((kind: 'mic' | 'cam', old: MediaStream) => void) | null = null;
+  private deviceEndedHandler:
+    | ((kind: 'mic' | 'cam', old: MediaStream, wasLive: boolean) => void)
+    | null = null;
 
   // Pick an input device (null = browser default) and remember it for next login.
   setSelectedDevice(kind: 'mic' | 'cam', deviceId: string | null) {
@@ -133,11 +135,13 @@ export class MediaManager {
     for (const track of this.micStream.getAudioTracks()) track.enabled = on;
   }
 
-  // Mic OFF keeps the capture open and only silences it (tracks disabled).
-  // Re-opening a capture with echo cancellation makes the browser/OS rebuild
-  // its audio I/O (and flips a Bluetooth headset from A2DP to HFP), which
-  // briefly cuts the remote voices we're playing. Holding the capture makes
-  // ON instant and glitch-free; disableMic() still releases the device.
+  // Mic OFF during a call keeps the capture open and only silences it (tracks
+  // disabled; the owner also unpublishes it, so nothing is sent). Re-opening a
+  // capture with echo cancellation makes the browser/OS rebuild its audio I/O
+  // (and flips a Bluetooth headset from A2DP to HFP), which briefly cuts the
+  // remote voices we're playing. Holding the capture makes ON instant and
+  // glitch-free; disableMic() releases the device (the owner does so as soon
+  // as nobody is left in the call).
   private micMuted = false;
   muteMic() {
     if (!this.micStream || this.micMuted) return;
@@ -160,7 +164,7 @@ export class MediaManager {
   }
 
   // Register the handler for a mic/cam that ended on its own (see above).
-  onDeviceEnded(handler: (kind: 'mic' | 'cam', old: MediaStream) => void) {
+  onDeviceEnded(handler: (kind: 'mic' | 'cam', old: MediaStream, wasLive: boolean) => void) {
     this.deviceEndedHandler = handler;
   }
 
@@ -193,14 +197,20 @@ export class MediaManager {
         const current =
           kind === 'mic' ? (this.rawMic ?? this.micStream) : (this.rawCam ?? this.camStream);
         if (current !== raw) return;
+        // A muted held mic was already off as far as the user and peers know.
+        const wasLive = kind === 'cam' || this.micOn;
         const old = kind === 'mic' ? this.disableMic() : this.disableCam();
-        if (old) this.deviceEndedHandler?.(kind, old);
+        if (old) this.deviceEndedHandler?.(kind, old, wasLive);
       });
     }
   }
 
   get micOn() {
     return !!this.micStream && !this.micMuted;
+  }
+  // The mic stream to publish: null while off or muted-but-held.
+  get liveMicStream(): MediaStream | null {
+    return this.micMuted ? null : this.micStream;
   }
   get camOn() {
     return !!this.camStream;
