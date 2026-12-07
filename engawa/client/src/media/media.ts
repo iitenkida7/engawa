@@ -129,7 +129,29 @@ export class MediaManager {
   }
   private applyMicGate() {
     if (!this.micStream) return;
-    for (const track of this.micStream.getAudioTracks()) track.enabled = this.micTransmit;
+    const on = this.micTransmit && !this.micMuted;
+    for (const track of this.micStream.getAudioTracks()) track.enabled = on;
+  }
+
+  // Mic OFF keeps the capture open and only silences it (tracks disabled).
+  // Re-opening a capture with echo cancellation makes the browser/OS rebuild
+  // its audio I/O (and flips a Bluetooth headset from A2DP to HFP), which
+  // briefly cuts the remote voices we're playing. Holding the capture makes
+  // ON instant and glitch-free; disableMic() still releases the device.
+  private micMuted = false;
+  muteMic() {
+    if (!this.micStream || this.micMuted) return;
+    this.micMuted = true;
+    this.emit();
+  }
+  // Unmute a held capture; null when there is none (call enableMic() instead).
+  unmuteMic(): MediaStream | null {
+    if (!this.micStream) return null;
+    if (this.micMuted) {
+      this.micMuted = false;
+      this.emit();
+    }
+    return this.micStream;
   }
 
   // Register the handler for an externally-ended screen share (see above).
@@ -178,7 +200,7 @@ export class MediaManager {
   }
 
   get micOn() {
-    return !!this.micStream;
+    return !!this.micStream && !this.micMuted;
   }
   get camOn() {
     return !!this.camStream;
@@ -253,6 +275,7 @@ export class MediaManager {
   }
   disableMic() {
     const old = this.micStream;
+    this.micMuted = false;
     if (this.noiseSuppressor) {
       this.noiseSuppressor.stop();
       this.noiseSuppressor = null;

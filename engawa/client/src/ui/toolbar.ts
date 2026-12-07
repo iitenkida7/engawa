@@ -206,10 +206,12 @@ export class ToolbarController {
     // failed/denied acquisition reverts the icon on its own.
     const target = !this.media.micOn;
     this.setMicVisual(target);
-    if (target) {
+    if (!target) {
+      // Silence only — the capture stays open so the next ON doesn't make the
+      // browser rebuild its audio I/O and cut the remote voices (see muteMic).
+      this.media.muteMic();
+    } else if (!this.media.unmuteMic()) {
       await this.startMic();
-    } else {
-      this.stopMic();
     }
     this.refresh();
     this.broadcastStatus();
@@ -326,7 +328,7 @@ export class ToolbarController {
   // stepping away (#220), which disconnects all calls — same teardown as the
   // individual buttons, then one status broadcast reflects the all-off state.
   disableAllMedia() {
-    if (this.media.micOn) this.stopMic();
+    if (this.media.micStream) this.stopMic();
     if (this.media.camOn) this.stopCam();
     this.stopScreenShare();
     this.broadcastStatus();
@@ -904,6 +906,9 @@ export class ToolbarController {
   private async switchMic(deviceId: string) {
     if (this.media.selectedMicId === deviceId) return;
     this.media.setSelectedDevice('mic', deviceId);
+    // A muted-but-held capture is on the old device: release it so the next
+    // ON opens the newly picked one.
+    if (this.media.micStream && !this.media.micOn) this.stopMic();
     if (!this.media.micOn) return;
     await this.reacquire('mic');
     this.broadcastStatus();
@@ -1009,6 +1014,8 @@ export class ToolbarController {
   private async toggleNoise() {
     this.media.setNoiseSuppression(!this.media.noiseSuppression);
     this.persistNoiseSetting();
+    // Same as a device switch: drop a muted held capture, re-acquire a live one.
+    if (this.media.micStream && !this.media.micOn) this.stopMic();
     if (this.media.micOn) await this.reacquire('mic');
   }
 

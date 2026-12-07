@@ -12,6 +12,7 @@ function makeTrack(kind: 'audio' | 'video') {
   const listeners: Record<string, ((e: any) => void)[]> = {};
   return {
     kind,
+    enabled: true,
     stop: mock(),
     contentHint: '',
     addEventListener: mock((type: string, fn: (e: any) => void) => {
@@ -136,6 +137,46 @@ describe('MediaManager mic', () => {
     await m.enableMic();
     m.disableMic();
     expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('MediaManager mic mute (held capture)', () => {
+  it('mutes without releasing the device and unmutes without re-acquiring', async () => {
+    const track = makeTrack('audio');
+    const stream = makeStream([track]);
+    getUserMedia.mockResolvedValue(stream);
+    const m = new MediaManager();
+    await m.enableMic();
+    m.muteMic();
+    expect(m.micOn).toBe(false);
+    expect(m.micStream).toBe(stream);
+    expect(track.enabled).toBe(false);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(m.unmuteMic()).toBe(stream);
+    expect(m.micOn).toBe(true);
+    expect(track.enabled).toBe(true);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a muted mic silent even when push-to-talk opens the gate', async () => {
+    const track = makeTrack('audio');
+    getUserMedia.mockResolvedValue(makeStream([track]));
+    const m = new MediaManager();
+    await m.enableMic();
+    m.muteMic();
+    m.setMicTransmit(true);
+    expect(track.enabled).toBe(false);
+  });
+
+  it('unmuteMic returns null with no held capture, and disable clears the mute', async () => {
+    getUserMedia.mockResolvedValue(makeStream([makeTrack('audio')]));
+    const m = new MediaManager();
+    expect(m.unmuteMic()).toBeNull();
+    await m.enableMic();
+    m.muteMic();
+    m.disableMic();
+    await m.enableMic();
+    expect(m.micOn).toBe(true);
   });
 });
 
