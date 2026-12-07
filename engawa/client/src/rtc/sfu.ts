@@ -816,8 +816,8 @@ export class SfuManager {
           })
         : null;
     // The slot must carry packets from the start: Cloudflare drops a pushed
-    // track that receives none for 30 seconds, and the mic later replaceTracked
-    // into a dropped slot is heard by nobody. Silence keeps it alive.
+    // track whose first packet has not arrived within 30 seconds, and the mic
+    // later replaceTracked into a dropped slot is heard by nobody.
     const silence = micSlot ? this.silentTrack() : null;
     if (micSlot && silence) await micSlot.sender.replaceTrack(silence);
     const tx = pc.addTransceiver(track, {
@@ -914,12 +914,8 @@ export class SfuManager {
       // slot (reclaimed when the group disbands and the session closes), so the
       // next publish of this kind reuses it via replaceTrack instead of pushing
       // a duplicate trackName (issue #150).
-      // A muted mic sends silence rather than nothing: Cloudflare drops a
-      // track that receives no packets for 30 seconds, and an unmute into a
-      // dropped track is heard by nobody (see rtc/silence.ts).
-      const idle = lt.kind === 'mic' ? this.silentTrack() : null;
       try {
-        await lt.sender.replaceTrack(idle);
+        await lt.sender.replaceTrack(null);
       } catch {
         /* noop */
       }
@@ -927,8 +923,11 @@ export class SfuManager {
       // close its pull, and the next unmute made all of them pull and
       // renegotiate again before a word got through — so the first second of
       // "unmute and answer" was lost, differently for each listener. Left in
-      // place, the pulls stay up (carrying only silence) and unmuting is just
-      // replaceTrack — audible at once, with no pull to wait on.
+      // place, the pulls stay up (carrying nothing: no packets are sent) and
+      // unmuting is just replaceTrack — audible at once, with no pull to wait on.
+      // Sending nothing is safe here: a track that has carried media once
+      // survives a long pause on Cloudflare (measured: 10 minutes), unlike a
+      // slot that never sent a packet (see rtc/silence.ts).
       if (lt.kind === 'mic') {
         lt.streamId = '';
         continue;

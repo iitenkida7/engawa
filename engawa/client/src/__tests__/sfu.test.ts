@@ -1324,24 +1324,9 @@ describe('SfuManager muted mic stays in the directory', () => {
     expect(createdPcs[0].transceiverCount).toBe(1);
   });
 
-  // Cloudflare drops a pushed track that gets no packets for 30 seconds, so a
-  // parked mic slot has to keep sending something.
-  it('a muted mic sends silence instead of nothing', async () => {
-    const silence = { kind: 'audio', id: 'silence' } as unknown as MediaStreamTrack;
-    const { events, waitPublish } = makeEvents();
-    const sfu = new SfuManager(events, () => silence);
-    const published = waitPublish();
-    const mic = makeStream('mic');
-    sfu.addLocalStream(mic, 'mic');
-    await published;
-    const sender = createdPcs[0].lastSender!;
-
-    sfu.removeLocalStream(mic);
-    await settle();
-    expect(sender._replaced().at(-1)).toBe(silence);
-    expect(sender._replaced()).not.toContain(null);
-  });
-
+  // Cloudflare drops a pushed track whose first packet does not arrive within
+  // 30 seconds, so the reserved slot has to send something from the start. A
+  // mic that has already carried media may go quiet: it survives the pause.
   it('the reserved mic slot sends silence until the mic is turned on', async () => {
     const silence = { kind: 'audio', id: 'silence' } as unknown as MediaStreamTrack;
     const { events, waitPublish } = makeEvents();
@@ -1357,6 +1342,10 @@ describe('SfuManager muted mic stays in the directory', () => {
     sfu.addLocalStream(mic, 'mic');
     await published;
     expect(slot._replaced().at(-1)).toBe(mic.getAudioTracks()[0]);
+
+    sfu.removeLocalStream(mic);
+    await settle();
+    expect(slot._replaced().at(-1)).toBe(null);
   });
 
   it('a camera turned off still leaves the directory', async () => {
