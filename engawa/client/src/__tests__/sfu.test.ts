@@ -1348,6 +1348,44 @@ describe('SfuManager muted mic stays in the directory', () => {
     expect(slot._replaced().at(-1)).toBe(null);
   });
 
+  // A listener who never published has no slot from a video push: reserve one
+  // before the first pull, so their first mic-on is a replaceTrack rather than
+  // a re-offer that renegotiates every pulled track.
+  it('reserves the mic slot before the first pull, and mic-on reuses it', async () => {
+    const silence = { kind: 'audio', id: 'silence' } as unknown as MediaStreamTrack;
+    const { events, waitPublish } = makeEvents();
+    const sfu = new SfuManager(events, () => silence);
+    sfu.setPeerTracks('peer-1', 'their-sess', [{ kind: 'mic', trackName: 'mic' }]);
+    await settle();
+    const pc = createdPcs[0];
+    expect(pc.reservedSlots.length).toBe(1);
+    expect(pc.reservedSlots[0]._replaced()).toEqual([silence]);
+    const bodies = fetchMock.mock.calls
+      .filter((c) => String(c[0]).includes('/tracks/new'))
+      .map((c) => JSON.parse((c[1] as { body: string }).body).tracks[0].location);
+    expect(bodies).toEqual(['local', 'remote']);
+
+    // A second pull does not reserve again.
+    sfu.setPeerTracks('peer-2', 'sess-2', [{ kind: 'mic', trackName: 'mic' }]);
+    await settle();
+    expect(pc.reservedSlots.length).toBe(1);
+
+    const published = waitPublish();
+    const mic = makeStream('mic');
+    sfu.addLocalStream(mic, 'mic');
+    await published;
+    expect(pc.transceiverCount).toBe(0);
+    expect(pc.reservedSlots[0]._replaced().at(-1)).toBe(mic.getAudioTracks()[0]);
+  });
+
+  it('skips the reservation when no silent track is available', async () => {
+    const { events } = makeEvents();
+    const sfu = new SfuManager(events, () => null);
+    sfu.setPeerTracks('peer-1', 'their-sess', [{ kind: 'mic', trackName: 'mic' }]);
+    await settle();
+    expect(createdPcs[0].reservedSlots.length).toBe(0);
+  });
+
   it('a camera turned off still leaves the directory', async () => {
     const { events, waitPublish } = makeEvents();
     const sfu = new SfuManager(events);

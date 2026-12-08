@@ -510,6 +510,7 @@ export class SfuManager {
     this.pc = null;
     this.sessionId = null;
     this.localTracks.clear();
+    this.micSlotRefused = false;
     this.remoteTracks.clear();
     this.midToRemote.clear();
     this.peerSessions.clear();
@@ -938,6 +939,52 @@ export class SfuManager {
     if (changed) this.announcePublished();
   }
 
+  // Reserve the mic slot before the first pull of a session. A listener who has
+  // never published anything has no slot (pushTrack reserves one only with a
+  // video push), so their first mic-on was a fresh push: a local re-offer that
+  // renegotiates every pulled track and briefly cuts the voices being heard.
+  // Reserved here, while nothing is pulled yet, that renegotiation is free and
+  // the later mic-on is only a replaceTrack. The slot is fed silence from the
+  // start (Cloudflare drops a track whose first packet is late, see
+  // rtc/silence.ts); without a silent track we skip it and the mic takes the
+  // ordinary push path. Nobody pulls the slot, so it costs uplink only.
+  private micSlotRefused = false;
+  private async reserveMicSlot(pc: RTCPeerConnection, sid: string) {
+    if (this.micSlotRefused || this.localTracks.has('mic')) return;
+    const silence = this.silentTrack();
+    if (!silence) return;
+    const slot = pc.addTransceiver('audio', {
+      direction: 'sendonly',
+      sendEncodings: this.sendEncodingsFor('mic'),
+    });
+    await slot.sender.replaceTrack(silence);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription({
+      type: 'offer',
+      sdp: transformSdpForLowLatency(offer.sdp ?? ''),
+    });
+    const resp = await this.api<TracksResponse>(`/${sid}/tracks/new`, 'POST', {
+      sessionDescription: { type: 'offer', sdp: pc.localDescription?.sdp ?? '' },
+      tracks: [{ location: 'local', mid: slot.mid, trackName: 'mic' }],
+    });
+    const pushErr = sfuErrorMessage(resp);
+    if (pushErr) throw new Error(`sfu push: ${pushErr}`);
+    if (resp.sessionDescription) await pc.setRemoteDescription(resp.sessionDescription);
+    if (resp.tracks?.[0]?.errorCode) {
+      // Refused: stop feeding it and don't ask again this session.
+      this.micSlotRefused = true;
+      await slot.sender.replaceTrack(null).catch(() => {});
+      return;
+    }
+    this.localTracks.set('mic', {
+      kind: 'mic',
+      trackName: 'mic',
+      sender: slot.sender,
+      streamId: '',
+      published: false,
+    });
+  }
+
   // Pull several remote tracks (any mix of peers) in ONE tracks/new request and
   // one renegotiation (issue #254). Returns the items the SFU rejected — a
   // request-level errorCode, or a per-track one inside resp.tracks[] — which
@@ -949,6 +996,7 @@ export class SfuManager {
     if (todo.length === 0) return [];
     const pc = await this.ensurePc();
     const sid = await this.ensureSession();
+    await this.reserveMicSlot(pc, sid);
     const camRid = this.initialCamRid;
 
     let resp: TracksResponse;
