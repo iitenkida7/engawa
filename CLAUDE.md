@@ -136,7 +136,7 @@ docker compose run --rm --no-deps server bun test -t 'verifyAccessPassword'
 共有のマップ形式は `@maps/` エイリアス（`../maps`）で参照する。同一フォルダ内でも `@/` で参照し位置非依存にしてある。
 - **`core/`** — オーケストレーションと基盤: `app.ts`, `boot.ts`, `main.ts`, `types.ts`, `lifecycle.ts`, `network.ts`, `proximity.ts`, `reload.ts`, `background-ticker.ts`, `entry-token.ts`（入室券の取り回し: リンクから取る・アドレスバーから消す・保持。純粋関数）
 - **`rtc/`** — メディアトランスポート（不変条件 #1 の経路）: `webrtc.ts`, `sfu.ts`, `mesh-recovery.ts`（mesh ピア再構築 #184）, `sfu-recovery.ts`（SFU 作り直しのバックオフ #254）, `sdp.ts`, `cam-bitrate.ts`, `rtcstats.ts`, `diag.ts`（デバッグコンソールの接続判定・原因推定・Claude 用診断レポート。純粋関数）
-- **`media/`** — 取得・加工・録画: `media.ts`, `recorder.ts`, `compositor.ts`, `vbg.ts`, `speaking.ts`, `noise.ts`, `noise-worklet.ts`, `rnnoise-wasm.ts`, `voice-gate.ts`, `lowpass.ts`
+- **`media/`** — 取得・加工・録画: `media.ts`, `recorder.ts`, `rec-file.ts`（録画のファイル書き出し）, `compositor.ts`, `vbg.ts`, `speaking.ts`, `noise.ts`, `noise-worklet.ts`, `rnnoise-wasm.ts`, `voice-gate.ts`, `lowpass.ts`
 - **`world/`** — 2D マップ描画・移動: `canvas.ts`, `tilemap.ts`, `map-data.ts`（取得したマップの受け渡し）, `floor-styles.ts`（床柄・色のパレット）, `pathfind.ts`, `sprites.ts`, `decor.ts`, `player.ts`, `input.ts`, `movement.ts`（自分のグリッド移動・クリック移動）
 - **`ui/`** — DOM パネル・コントロール: `toolbar.ts`, `remote-media.ts`, `panels.ts`, `draggable.ts`, `roster.ts`, `chat.ts`, `notify.ts`, `rec-indicator.ts`, `debug-console.ts`, `sounds.ts`, `video-stall.ts`（映像停止の理由判定。純粋関数）, `face-pip.ts`, `camera-lab.ts`（⋯メニューから別タブで開く `camera-lab.html` のロジック。`SFU_CAM_LAYERS` をループバック接続で実エンコードして見比べる画質ラボ）
 
@@ -158,7 +158,10 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   画面共有は SFU でも単一レイヤ（2Mbps / 長辺 1920px / 15fps #324）で simulcast しない。取り込み（`getDisplayMedia`）自体も
   `SCREEN_CAPTURE_CONSTRAINTS` で長辺 1920px・15fps に抑え、高解像度ディスプレイの無駄な取り込み・縮小を避ける。
 - `rtc/sdp.ts` — Opus を低レイテンシ寄りにチューニングする offer/answer 変換（ptime=20, in-band FEC など）。
-- `media/media.ts` — マイク/カメラ/画面共有ストリーム管理。`media/recorder.ts` — ブラウザ内録画。
+- `media/media.ts` — マイク/カメラ/画面共有ストリーム管理。`media/recorder.ts` — ブラウザ内録画。Chrome / Edge では開始時に保存先を選ばせ、
+  1 秒ごとのチャンクをそのファイルへ直接書き出す（`media/rec-file.ts` の `RecFileSink`。File System Access API。メモリに溜めない）。
+  非対応ブラウザはメモリに保持して停止時にダウンロード。書き出し先は**閉じるまで確定しない**ので、タブを閉じるとき（beforeunload）は
+  `checkpoint()` でいったん閉じて確定し、開き直して続きを書く。
 - `media/noise.ts` — マイクのノイズ除去（既定オン）。自前の AudioWorklet（`media/noise-worklet.ts`）で RNNoise の WASM
   （`@sapphi-red/web-noise-suppressor` 同梱のビルドを `media/rnnoise-wasm.ts` で直接駆動）を回し、RNNoise が毎フレーム返す
   **発話確率（VAD）で話していない間を完全に無音にするボイスゲート**（`media/voice-gate.ts`。純粋ロジック）をかける。

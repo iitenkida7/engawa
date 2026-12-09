@@ -572,6 +572,10 @@ const STR: Record<string, Record<Lang, string>> = {
     ja: 'このブラウザは録画に対応していません',
     en: "This browser doesn't support recording",
   },
+  'recorder.writeFailed': {
+    ja: '録画ファイルへの書き込みに失敗したため、録画を停止しました（ここまでの分は保存されています）',
+    en: 'Writing the recording to the file failed, so recording was stopped (what was recorded so far is saved)',
+  },
 };
 
 /**

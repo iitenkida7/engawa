@@ -2,7 +2,8 @@ import { getLang, type Lang, setLang, t } from '@/core/i18n';
 import { REACTION_EMOJIS, type StreamKind } from '@/core/types';
 import type { SceneCompositor } from '@/media/compositor';
 import { type MediaManager, NOISE_STORAGE_KEY, parseNoiseSetting } from '@/media/media';
-import type { RecorderManager } from '@/media/recorder';
+import { pickRecordingFile } from '@/media/rec-file';
+import { RecorderManager } from '@/media/recorder';
 import {
   BG_PRESETS,
   fileToDownscaledDataUrl,
@@ -87,6 +88,8 @@ export class ToolbarController {
   private btnCam: HTMLButtonElement;
   private btnScreen: HTMLButtonElement;
   private btnRec: HTMLButtonElement;
+  // True while the "save recording as" dialog is open (ignore further toggles).
+  private pickingRecFile = false;
   private btnTranscript: HTMLButtonElement;
   private btnReaction: HTMLButtonElement;
   private reactionMenu: HTMLDivElement;
@@ -191,7 +194,7 @@ export class ToolbarController {
       if (file) void this.onBgFile(file);
     });
     this.btnScreen.addEventListener('click', () => this.toggleScreen());
-    this.btnRec.addEventListener('click', () => this.toggleRecord());
+    this.btnRec.addEventListener('click', () => void this.toggleRecord());
     this.btnTranscript.addEventListener('click', () => this.onToggleTranscript());
     this.setupLayoutControls();
   }
@@ -522,19 +525,33 @@ export class ToolbarController {
     this.closeFacePip();
   }
 
-  toggleRecord() {
+  // Starting asks where to save first (Chrome / Edge), so the recording is
+  // streamed to disk; that dialog is why this is async.
+  async toggleRecord() {
+    if (this.pickingRecFile) return;
     const wasRecording = this.recorder.recording;
     if (wasRecording) {
       this.recorder.stop();
       this.compositor.stop();
     } else {
+      const mime = RecorderManager.mimeType();
+      let sink: Awaited<ReturnType<typeof pickRecordingFile>> = null;
+      if (mime) {
+        this.pickingRecFile = true;
+        try {
+          sink = await pickRecordingFile(RecorderManager.fileName(mime), mime);
+        } finally {
+          this.pickingRecFile = false;
+        }
+      }
+      if (sink === 'cancelled') return;
       // Collect all active audio streams (local mic + remote mics)
       const audioStreams: MediaStream[] = [];
       if (this.media.micStream) audioStreams.push(this.media.micStream);
       audioStreams.push(...this.view.getRemoteAudioStreams());
       // Video source: the whole scene (floor + all panels) composited live.
       const sceneStream = this.compositor.start();
-      this.recorder.start(audioStreams, sceneStream);
+      this.recorder.start(audioStreams, sceneStream, sink ?? undefined);
       // If the browser rejected recording (unsupported), don't leave the
       // compositor running with nothing consuming it.
       if (!this.recorder.recording) this.compositor.stop();

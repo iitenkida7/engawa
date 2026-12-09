@@ -2,8 +2,14 @@
 // plus an optional video source (cam/screen).
 //
 // Prefers MP4 (supported on Safari, Chrome 128+), falls back to WebM.
+//
+// Where the data goes: given a RecFileSink (Chrome / Edge) each one-second
+// chunk is written straight to the file the user picked, so memory stays flat
+// however long the recording runs. Without one the chunks are kept in memory
+// and downloaded as a single file at stop.
 
 import { t } from '@/core/i18n';
+import type { RecFileSink } from '@/media/rec-file';
 
 type RecorderListener = () => void;
 
@@ -31,6 +37,7 @@ function fileExtension(mime: string): string {
 export class RecorderManager {
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
+  private sink: RecFileSink | null = null;
   private mixCtx: AudioContext | null = null;
   private mixDest: MediaStreamAudioDestinationNode | null = null;
   private sources: Map<string, MediaStreamAudioSourceNode> = new Map();
@@ -62,9 +69,20 @@ export class RecorderManager {
     return fileExtension(this.mimeType);
   }
 
+  // The container this browser will record, and a timestamped file name for
+  // it. Known before start() so a save dialog can be shown first.
+  static mimeType() {
+    return pickMimeType();
+  }
+  static fileName(mime: string, suffix = '') {
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    return `recording-${ts}${suffix}.${fileExtension(mime)}`;
+  }
+
   // Start recording. Pass all audio streams to mix, and an optional video
-  // stream (cam or canvas capture) to include as the video track.
-  start(audioStreams: MediaStream[], videoStream?: MediaStream) {
+  // stream (cam or canvas capture) to include as the video track. With `sink`
+  // the recording is streamed to that file instead of being held in memory.
+  start(audioStreams: MediaStream[], videoStream?: MediaStream, sink?: RecFileSink) {
     if (this.recorder) return;
 
     this.mimeType = pickMimeType();
@@ -92,17 +110,29 @@ export class RecorderManager {
 
     this.combinedStream = new MediaStream(tracks);
     this.chunks = [];
+    this.sink = sink ?? null;
+    if (sink) {
+      // Disk full, file removed, ...: what was written is kept; stop here
+      // rather than keep "recording" into nothing.
+      sink.onError = (err) => {
+        console.warn('[recorder] writing the recording failed', err);
+        this.stop();
+        alert(t('recorder.writeFailed'));
+      };
+    }
 
     // The default video bitrate is conservative (~2.5 Mbps) and looks soft for
     // a full-viewport scene that includes a screenshare; bump it so text stays
     // legible. Audio gets a comfortable music-grade rate.
     this.recorder = new MediaRecorder(this.combinedStream, {
       mimeType: this.mimeType,
-      videoBitsPerSecond: 8_000_000,
+      videoBitsPerSecond: 6_000_000,
       audioBitsPerSecond: 128_000,
     });
     this.recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) this.chunks.push(e.data);
+      if (e.data.size === 0) return;
+      if (this.sink) this.sink.write(e.data);
+      else this.chunks.push(e.data);
     };
     // onstop covers BOTH an explicit stop() and a spontaneous stop (encoder
     // error, out of storage, all tracks ending): save the partial recording and
@@ -110,7 +140,8 @@ export class RecorderManager {
     // left recorder non-null and mixCtx open, so start() no-op'd forever and the
     // AudioContext leaked).
     this.recorder.onstop = () => {
-      this.save();
+      if (this.sink) void this.sink.close();
+      else this.save();
       this.teardown();
     };
     // A fatal recorder error fires 'error' then (per spec) 'stop'. Log it and
@@ -172,6 +203,7 @@ export class RecorderManager {
     }
     this.combinedStream = null;
     this.recorder = null;
+    this.sink = null;
     this.startedAtMs = 0;
     this.emit();
   }
@@ -185,8 +217,17 @@ export class RecorderManager {
   // cancels the "leave site?" prompt the recording simply continues and stop
   // later saves the full file; the partial one is a harmless extra. Returns
   // whether a file was written.
+  //
+  // When streaming to a file there is nothing to download: the data is already
+  // on disk, but only committed to the chosen file once the stream is closed,
+  // so close it now and reopen it in case the user stays.
   saveSnapshot(): boolean {
-    if (!this.recording || this.chunks.length === 0) return false;
+    if (!this.recording) return false;
+    if (this.sink) {
+      this.sink.checkpoint();
+      return true;
+    }
+    if (this.chunks.length === 0) return false;
     this.download(this.chunks, '-autosave');
     return true;
   }
@@ -204,9 +245,8 @@ export class RecorderManager {
     const blob = new Blob(chunks, { type: this.mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     a.href = url;
-    a.download = `recording-${ts}${suffix}.${fileExtension(this.mimeType)}`;
+    a.download = RecorderManager.fileName(this.mimeType, suffix);
     document.body.appendChild(a);
     a.click();
     a.remove();

@@ -679,7 +679,7 @@ export class App {
         void this.toolbar.toggleScreen();
         break;
       case 'record':
-        this.toolbar.toggleRecord();
+        void this.toolbar.toggleRecord();
         break;
       case 'roster':
         this.roster.toggle();
@@ -1879,7 +1879,7 @@ export class App {
           primary: true,
           onClick: () => {
             this.recReminderDismiss = null;
-            if (!this.recorder.recording) this.toolbar.toggleRecord();
+            if (!this.recorder.recording) void this.toolbar.toggleRecord();
           },
         },
         { label: t('rec.reminderSkip'), onClick: () => (this.recReminderDismiss = null) },

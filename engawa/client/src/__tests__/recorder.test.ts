@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import type { RecFileSink } from '@/media/rec-file';
 import { RecorderManager } from '@/media/recorder';
 
 // Minimal fakes for the recording browser APIs (happy-dom provides none of them).
@@ -141,6 +142,39 @@ describe('RecorderManager.saveSnapshot (emergency save on tab close)', () => {
     rec.stop();
     expect(downloads).toHaveLength(2);
     expect(downloads[1]).not.toContain('autosave');
+  });
+
+  it('streams to the file instead of memory when given a sink', () => {
+    const calls: string[] = [];
+    const sink = {
+      onError: null,
+      write: () => calls.push('write'),
+      checkpoint: () => calls.push('checkpoint'),
+      close: () => {
+        calls.push('close');
+        return Promise.resolve();
+      },
+    } as unknown as RecFileSink;
+    const rec = new RecorderManager();
+    rec.start([makeStream([makeTrack('audio')])], undefined, sink);
+    recorders[0].ondataavailable?.({ data: { size: 10 } });
+
+    // Tab closing: commit the file rather than download a copy.
+    expect(rec.saveSnapshot()).toBe(true);
+    rec.stop();
+    expect(calls).toEqual(['write', 'checkpoint', 'close']);
+    expect(downloads).toHaveLength(0);
+  });
+
+  it('stops recording when writing to the file fails', () => {
+    const sink = { onError: null, close: () => Promise.resolve() } as unknown as RecFileSink;
+    const origAlert = globalThis.alert;
+    globalThis.alert = () => {};
+    const rec = new RecorderManager();
+    rec.start([makeStream([makeTrack('audio')])], undefined, sink);
+    sink.onError?.(new Error('disk full'));
+    globalThis.alert = origAlert;
+    expect(rec.recording).toBe(false);
   });
 
   it('is a no-op when not recording or when nothing has been collected yet', () => {
