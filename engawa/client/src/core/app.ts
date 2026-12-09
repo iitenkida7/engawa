@@ -548,6 +548,7 @@ export class App {
           name: this.me?.name ?? this.joinedName,
         }),
       onOpenShortcuts: () => this.keyHelp.toggle(),
+      onReconnectMedia: () => this.reconnectMedia(),
       onTestNotify: () => void this.testDesktopNotify(),
       // The 🐛 debug console lives in the toolbar's "⋯" menu (issue #113). These
       // resolve lazily on click, so referencing this.debug (built below) is fine.
@@ -2130,6 +2131,27 @@ export class App {
     }
     // The closed transport took its pulls with it; the rebuild re-feeds them.
     if (this.sfuRecovery.onFailed()) this.knownSfuPeers.clear();
+  }
+
+  // Manual "reconnect" (⋯ menu): rebuild the call's media transport in place for
+  // a call that went silent while its connection still reads healthy (nothing
+  // fires the automatic recovery then). Same path as an automatic recovery, so
+  // we stay in the room and recording / transcription keep running.
+  private reconnectMedia() {
+    if (this.currentMethod === 'sfu') {
+      // No-op if a rebuild is already waiting out its backoff.
+      this.onSfuFailed();
+      this.toasts.info(t('app.reconnectMedia'));
+      return;
+    }
+    // Mesh: closing a pair that should still be in the call schedules its rebuild.
+    let any = false;
+    for (const userId of this.meshMembers) {
+      if (!this.rtc.hasPeer(userId)) continue;
+      any = true;
+      this.rtc.closePeer(userId);
+    }
+    this.toasts.info(t(any ? 'app.reconnectMedia' : 'app.reconnectMediaNone'));
   }
 
   private rebuildSfu() {
