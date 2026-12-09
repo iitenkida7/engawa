@@ -13,7 +13,7 @@ services:
       - client
 
   server:
-    image: oven/bun:1.4-alpine
+    image: oven/bun:1.4-slim
     working_dir: /app
     command: bun --watch src/index.ts
     ports:
@@ -41,7 +41,7 @@ services:
       - MAP=${MAP:-}
 
   client:
-    image: oven/bun:1.4-alpine
+    image: oven/bun:1.4-slim
     working_dir: /app
     command: sh -c "bun install && bun run dev --host 0.0.0.0"
     ports:
