@@ -12,6 +12,7 @@ import {
 import { fetchIceServers } from '@/rtc/ice';
 import { diffRtcStats, type RtcConn, type RtcSnapshot, summarizeRtcStats } from '@/rtc/rtcstats';
 import { transformSdp } from '@/rtc/sdp';
+import { summarizeSignal } from '@/rtc/signal-log';
 import { JITTER_BUFFER_TARGET_MS, tuneReceivers } from '@/rtc/tune';
 
 // Fixed mic send-bitrate ceiling (bps). The encoder still adapts down to the
@@ -380,6 +381,7 @@ export class WebRtcManager {
     }
 
     peer.on('signal', (data) => {
+      logNet('sig-out', { peer: remoteUserId, ...summarizeSignal(data) });
       this.events.onSignal(remoteUserId, data);
     });
 
@@ -439,7 +441,13 @@ export class WebRtcManager {
 
   signal(remoteUserId: string, data: unknown) {
     const entry = this.peers.get(remoteUserId);
-    if (!entry) return;
+    if (!entry) {
+      // Dropped silently before: a trickled candidate arriving while the peer is
+      // being (re)built would otherwise leave no trace.
+      logNet('sig-in-dropped', { peer: remoteUserId, reason: 'no-peer', ...summarizeSignal(data) });
+      return;
+    }
+    logNet('sig-in', { peer: remoteUserId, ...summarizeSignal(data) });
     try {
       entry.peer.signal(data as SimplePeer.SignalData);
     } catch (err) {
