@@ -321,7 +321,7 @@ export class WebRtcManager {
     // them from the start. We do NOT auto-request permissions here — the user
     // decides via the toolbar buttons.
     const initialStreams: { stream: MediaStream; kind: StreamKind }[] = [];
-    const micStream = this.media.micStream;
+    const micStream = this.media.liveMicStream;
     if (micStream) initialStreams.push({ stream: micStream, kind: 'mic' });
     const camStream = this.media.camStream;
     if (camStream) initialStreams.push({ stream: camStream, kind: 'cam' });
