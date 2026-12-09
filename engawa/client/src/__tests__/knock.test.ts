@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
+import { t } from '@/core/i18n';
 import type { ClientMessage } from '@/core/types';
-import { KNOCK_COOLDOWN_MS, KnockController, type KnockDeps } from '@/ui/knock';
+import { BUSY_REASONS, KNOCK_COOLDOWN_MS, KnockController, type KnockDeps } from '@/ui/knock';
 import type { ToastAction } from '@/ui/notify';
 import type { PlayerState } from '@/world/player';
 
@@ -16,6 +17,7 @@ type Harness = {
   actions: { text: string; actions: ToastAction[] }[];
   enters: number;
   knocks: number;
+  busyReplies: number;
   goTos: string[];
   setNow: (ms: number) => void;
   setHidden: (hidden: boolean) => void;
@@ -27,6 +29,7 @@ function setup(players: Map<string, PlayerState>): Harness {
   const actions: { text: string; actions: ToastAction[] }[] = [];
   let enters = 0;
   let knocks = 0;
+  let busyReplies = 0;
   const goTos: string[] = [];
   let nowMs = 0;
   let hidden = false;
@@ -48,6 +51,9 @@ function setup(players: Map<string, PlayerState>): Harness {
       knock: () => {
         knocks++;
       },
+      busyReply: () => {
+        busyReplies++;
+      },
     } as unknown as KnockDeps['sounds'],
     goTo: (id) => goTos.push(id),
     now: () => nowMs,
@@ -61,6 +67,9 @@ function setup(players: Map<string, PlayerState>): Harness {
     actions,
     get enters() {
       return enters;
+    },
+    get busyReplies() {
+      return busyReplies;
     },
     get knocks() {
       return knocks;
@@ -148,15 +157,53 @@ describe('KnockController', () => {
     h.ctrl.received('u2', '佐藤');
     expect(h.knocks).toBe(1);
     expect(h.actions.length).toBe(1);
-    const [accept, decline] = h.actions[0].actions;
+    const [accept] = h.actions[0].actions;
     accept.onClick();
-    decline.onClick();
-    expect(h.sent).toEqual([
-      { type: 'knock-reply', to: 'u2', accept: true },
-      { type: 'knock-reply', to: 'u2', accept: false },
-    ]);
+    expect(h.sent).toEqual([{ type: 'knock-reply', to: 'u2', accept: true }]);
     // Accepting walks the responder over to the caller (Gather-style).
     expect(h.goTos).toEqual(['u2']);
+  });
+
+  it('offers one decline button per preset reason, each replying with that reason', () => {
+    const players = new Map([['u2', player('佐藤')]]);
+    const h = setup(players);
+    h.ctrl.received('u2', '佐藤');
+    const [, ...declines] = h.actions[0].actions;
+    expect(declines.length).toBe(BUSY_REASONS.length);
+    for (const d of declines) d.onClick();
+    expect(h.sent).toEqual(
+      BUSY_REASONS.map((reason) => ({ type: 'knock-reply', to: 'u2', accept: false, reason })),
+    );
+    expect(h.goTos).toEqual([]); // declining never walks over
+  });
+
+  it('reply(decline) shows the reason-specific message and plays the soft chime', () => {
+    const players = new Map([['u1', player('田中')]]);
+    const h = setup(players);
+    h.ctrl.request('u1');
+    h.ctrl.reply('u1', '田中', false, 'wait5');
+    expect(h.infos.at(-1)).toBe(t('knock.busy.wait5', { name: '田中' }));
+    expect(h.busyReplies).toBe(1);
+    h.ctrl.onPlayerLeft('u1');
+  });
+
+  it('reply(decline) without a reason (older client) falls back to the generic message', () => {
+    const players = new Map([['u1', player('田中')]]);
+    const h = setup(players);
+    h.ctrl.request('u1');
+    h.ctrl.reply('u1', '田中', false);
+    expect(h.infos.at(-1)).toBe(t('knock.busy', { name: '田中' }));
+    expect(h.busyReplies).toBe(1);
+    h.ctrl.onPlayerLeft('u1');
+  });
+
+  it('reply(accept) makes no busy chime', () => {
+    const players = new Map([['u1', player('田中')]]);
+    const h = setup(players);
+    h.ctrl.request('u1');
+    h.ctrl.reply('u1', '田中', true);
+    expect(h.busyReplies).toBe(0);
+    h.ctrl.onPlayerLeft('u1');
   });
 
   it('offers a call-back on return for a knock whose toast expired while hidden', () => {

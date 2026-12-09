@@ -1268,6 +1268,57 @@ describe('createWebSocketHandler — knock', () => {
     });
   });
 
+  test('relays the preset reason on a declined knock-reply', () => {
+    const replier = makeWs({ workspace: 'ws1', joined: true, name: 'Bob' });
+    const knocker = makeWs({ workspace: 'ws1', joined: true });
+    handler.open!(replier);
+    handler.open!(knocker);
+
+    deliver(handler, replier, {
+      type: 'knock-reply',
+      to: knocker.data.userId,
+      accept: false,
+      reason: 'wait10',
+    });
+
+    expect(knocker.sent).toContainEqual({
+      type: 'knock-reply',
+      from: replier.data.userId,
+      name: 'Bob',
+      accept: false,
+      reason: 'wait10',
+    });
+  });
+
+  test('drops an unknown reason and never attaches one to an accept', () => {
+    const replier = makeWs({ workspace: 'ws1', joined: true, name: 'Bob' });
+    const knocker = makeWs({ workspace: 'ws1', joined: true });
+    handler.open!(replier);
+    handler.open!(knocker);
+
+    deliver(handler, replier, {
+      type: 'knock-reply',
+      to: knocker.data.userId,
+      accept: false,
+      reason: '<script>' as never,
+    });
+    deliver(handler, replier, {
+      type: 'knock-reply',
+      to: knocker.data.userId,
+      accept: true,
+      reason: 'wait5',
+    });
+
+    const replies = knocker.sent.filter((m) => m.type === 'knock-reply') as {
+      accept: boolean;
+      reason?: string;
+    }[];
+    expect(replies[0].accept).toBe(false);
+    expect(replies[0].reason).toBeUndefined();
+    expect(replies[1].accept).toBe(true);
+    expect('reason' in replies[1]).toBe(false);
+  });
+
   test('drops a knock to a target in a different workspace', () => {
     const sender = makeWs({ workspace: 'ws1', joined: true });
     const target = makeWs({ workspace: 'ws2', joined: true });

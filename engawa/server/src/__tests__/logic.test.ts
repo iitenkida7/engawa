@@ -13,6 +13,7 @@ import {
   MAX_VELOCITY,
   normalizeAnnotation,
   normalizeBool,
+  normalizeBusyReason,
   normalizeClientId,
   normalizeIceServers,
   normalizeName,
@@ -63,6 +64,22 @@ describe('verifyAccessPassword', () => {
   test('rejects a wrong or missing password when one is configured', () => {
     expect(verifyAccessPassword('nope', 'secret')).toBe(false);
     expect(verifyAccessPassword(undefined, 'secret')).toBe(false);
+  });
+});
+
+describe('normalizeBusyReason', () => {
+  test('keeps the whitelisted preset reasons', () => {
+    expect(normalizeBusyReason('wait5')).toBe('wait5');
+    expect(normalizeBusyReason('wait10')).toBe('wait10');
+    expect(normalizeBusyReason('later')).toBe('later');
+  });
+
+  test('drops anything else (including non-strings)', () => {
+    expect(normalizeBusyReason(undefined)).toBeUndefined();
+    expect(normalizeBusyReason('lunch')).toBeUndefined();
+    expect(normalizeBusyReason('WAIT5')).toBeUndefined();
+    expect(normalizeBusyReason({})).toBeUndefined();
+    expect(normalizeBusyReason(1)).toBeUndefined();
   });
 });
 

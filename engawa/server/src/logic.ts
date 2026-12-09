@@ -2,7 +2,7 @@
 // unit-tested in isolation. Behaviour must stay identical to the inline code
 // that previously lived in websocket.ts.
 
-import type { GroupMethod, Outfit, PlayerStatus, SfuTrack, StreamKind } from './types';
+import type { BusyReason, GroupMethod, Outfit, PlayerStatus, SfuTrack, StreamKind } from './types';
 
 /** A pixel rect (map coordinates). */
 export type PixelRect = { x: number; y: number; w: number; h: number };
@@ -26,6 +26,15 @@ export function verifyAccessPassword(
 ): boolean {
   if (!isPasswordRequired(configured)) return true;
   return input === configured;
+}
+
+/**
+ * Validate the preset reason on a declined knock. Accepts `unknown` because it
+ * comes straight off the wire; anything outside the whitelist is dropped
+ * (undefined), so the receiver falls back to the plain "tied up" message.
+ */
+export function normalizeBusyReason(reason: unknown): BusyReason | undefined {
+  return reason === 'wait5' || reason === 'wait10' || reason === 'later' ? reason : undefined;
 }
 
 /**

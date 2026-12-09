@@ -234,12 +234,27 @@ const STR: Record<string, Record<Lang, string>> = {
   },
   'knock.wantsTalk': { ja: '{name} さんが話したがっています', en: '{name} would like to talk' },
   'knock.accept': { ja: '応じる', en: 'Accept' },
-  'knock.later': { ja: 'あとで', en: 'Later' },
+  // Decline buttons (preset replies) and what the knocker reads back.
+  'knock.reply.wait5': { ja: '5分待ってください', en: 'Wait 5 min' },
+  'knock.reply.wait10': { ja: '10分待ってください', en: 'Wait 10 min' },
+  'knock.reply.later': { ja: 'あとで話しかけに行きます', en: "I'll come find you" },
   'knock.accepted': {
     ja: '{name} さんが応じました。来てくれます',
     en: '{name} accepted — on their way',
   },
   'knock.busy': { ja: '{name} さんは今は手が離せないようです', en: '{name} is tied up right now' },
+  'knock.busy.wait5': {
+    ja: '{name} さんは現在手が離せません。5分待ってください',
+    en: '{name} is tied up right now — please wait 5 minutes',
+  },
+  'knock.busy.wait10': {
+    ja: '{name} さんは現在手が離せません。10分待ってください',
+    en: '{name} is tied up right now — please wait 10 minutes',
+  },
+  'knock.busy.later': {
+    ja: '{name} さんは現在手が離せません。あとで話しかけに行きます',
+    en: "{name} is tied up right now — they'll come find you later",
+  },
   'knock.someone': { ja: '相手', en: 'someone' },
   'knock.missed': {
     ja: '{name} さんがノックしました（{minutes} 分前）',
