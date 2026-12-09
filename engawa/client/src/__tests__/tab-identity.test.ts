@@ -63,3 +63,13 @@ describe('isSupersededTab', () => {
     expect(isSupersededTab('tab-b', s)).toBe(false);
   });
 });
+
+describe('devClientIdOverride', () => {
+  it('uses ?cid only in dev and only for safe values', async () => {
+    const { devClientIdOverride } = await import('@/core/tab-identity');
+    expect(devClientIdOverride('?cid=tab-b', true)).toBe('tab-b');
+    expect(devClientIdOverride('?cid=tab-b', false)).toBeNull();
+    expect(devClientIdOverride('?cid=a b', true)).toBeNull();
+    expect(devClientIdOverride('', true)).toBeNull();
+  });
+});

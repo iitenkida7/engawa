@@ -68,6 +68,7 @@ import { type RtcConn, summarizeConnQuality } from '@/rtc/rtcstats';
 import { SFU_UPSTREAM_ID, SfuManager } from '@/rtc/sfu';
 import { localPublishRoute, partitionMembers } from '@/rtc/sfu-logic';
 import { SfuRecovery } from '@/rtc/sfu-recovery';
+import { summarizeSignal } from '@/rtc/signal-log';
 import { computeJitterTargetMs } from '@/rtc/tune';
 import { WebRtcManager } from '@/rtc/webrtc';
 import type { AvatarEditor } from '@/ui/avatar-editor';
@@ -1518,6 +1519,7 @@ export class App {
     // ever broke, the offer would be dropped here (simple-peer does not resend)
     // and the pair would fail to connect.
     if (!this.rtc.hasPeer(from) && !this.meshMembers.has(from)) {
+      logNet('sig-in-dropped', { peer: from, reason: 'not-member', ...summarizeSignal(data) });
       return;
     }
     // If we have no peer for this user, create as non-initiator. Arm the same

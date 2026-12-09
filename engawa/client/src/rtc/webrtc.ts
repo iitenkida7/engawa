@@ -10,8 +10,10 @@ import {
   type ScreenEncoding,
 } from '@/rtc/cam-bitrate';
 import { fetchIceServers } from '@/rtc/ice';
+import { hasTurnServer, RelayFallback } from '@/rtc/relay-fallback';
 import { diffRtcStats, type RtcConn, type RtcSnapshot, summarizeRtcStats } from '@/rtc/rtcstats';
 import { transformSdp } from '@/rtc/sdp';
+import { summarizeCandidatePairs, summarizeSignal } from '@/rtc/signal-log';
 import { JITTER_BUFFER_TARGET_MS, tuneReceivers } from '@/rtc/tune';
 
 // Fixed mic send-bitrate ceiling (bps). The encoder still adapts down to the
@@ -89,6 +91,7 @@ type PeerEntry = {
   remoteUserId: string;
   initiator: boolean;
   ready: boolean;
+  createdAt: number;
   // streamId → kind map for incoming streams (populated via stream-meta WS msgs)
   remoteStreamKinds: Map<string, StreamKind>;
   // streamId → kind map for our own outgoing streams (so we can re-announce on
@@ -129,6 +132,7 @@ export class WebRtcManager {
   // for the same peer (e.g. applyGroupMethod racing an inbound signal during the
   // ICE-credential fetch) return the same peer instead of building two.
   private creating = new Map<string, PendingPeer>();
+  private relayFallback = new RelayFallback();
   private media: MediaManager;
   private events: WebRtcEvents;
 
@@ -328,10 +332,17 @@ export class WebRtcManager {
     const screenStream = this.media.screenStream;
     if (screenStream) initialStreams.push({ stream: screenStream, kind: 'screen' });
 
+    const peerRelay =
+      hasTurnServer(iceServers) && this.relayFallback.shouldRelay(remoteUserId, Date.now());
     const peer = new SimplePeer({
       initiator,
       trickle: true,
-      config: { iceServers },
+      // After a stuck attempt (no direct path), retry through TURN only. Needs a
+      // TURN server in the list, otherwise 'relay' would gather nothing.
+      config: {
+        iceServers,
+        ...(peerRelay ? { iceTransportPolicy: 'relay' as const } : {}),
+      },
       // simple-peer accepts one stream up-front; we add the rest via addStream.
       stream: initialStreams[0]?.stream,
       // Applied to every offer/answer: low-latency Opus (audio) + VP9-preferred
@@ -344,13 +355,14 @@ export class WebRtcManager {
       remoteUserId,
       initiator,
       ready: false,
+      createdAt: Date.now(),
       remoteStreamKinds: new Map(),
       localStreamKinds: new Map(),
       tuneChain: Promise.resolve(),
       abort: new AbortController(),
     };
     this.peers.set(remoteUserId, entry);
-    logNet('peer-created', { peer: remoteUserId, initiator });
+    logNet('peer-created', { peer: remoteUserId, initiator, relayOnly: peerRelay });
 
     // Wire the stream→kind map for the initial stream(s).
     for (const { stream, kind } of initialStreams) {
@@ -380,6 +392,7 @@ export class WebRtcManager {
     }
 
     peer.on('signal', (data) => {
+      logNet('sig-out', { peer: remoteUserId, ...summarizeSignal(data) });
       this.events.onSignal(remoteUserId, data);
     });
 
@@ -394,6 +407,22 @@ export class WebRtcManager {
 
     peer.on('iceStateChange', (iceConnectionState: string) => {
       logNet('peer-ice', { peer: remoteUserId, state: iceConnectionState });
+      if (iceConnectionState === 'checking') {
+        // Still not connected after 6s: record why (which candidate pairs were
+        // tried, and whether any check got an answer).
+        setTimeout(() => {
+          const pc = getPc(peer);
+          if (pc?.iceConnectionState !== 'checking') return;
+          pc.getStats()
+            .then((report) => {
+              logNet('ice-stuck', {
+                peer: remoteUserId,
+                pairs: summarizeCandidatePairs(report.values()),
+              });
+            })
+            .catch(() => {});
+        }, 6000);
+      }
       this.events.onPeerIceState(remoteUserId, iceConnectionState);
     });
 
@@ -439,7 +468,13 @@ export class WebRtcManager {
 
   signal(remoteUserId: string, data: unknown) {
     const entry = this.peers.get(remoteUserId);
-    if (!entry) return;
+    if (!entry) {
+      // Dropped silently before: a trickled candidate arriving while the peer is
+      // being (re)built would otherwise leave no trace.
+      logNet('sig-in-dropped', { peer: remoteUserId, reason: 'no-peer', ...summarizeSignal(data) });
+      return;
+    }
+    logNet('sig-in', { peer: remoteUserId, ...summarizeSignal(data) });
     try {
       entry.peer.signal(data as SimplePeer.SignalData);
     } catch (err) {
@@ -488,6 +523,12 @@ export class WebRtcManager {
   private cleanupPeer(remoteUserId: string) {
     const entry = this.peers.get(remoteUserId);
     if (!entry) return;
+    this.relayFallback.noteClosed(
+      remoteUserId,
+      entry.ready,
+      Date.now() - entry.createdAt,
+      Date.now(),
+    );
     // Detach the track 'ended' listeners before dropping the entry.
     entry.abort.abort();
     this.peers.delete(remoteUserId);
