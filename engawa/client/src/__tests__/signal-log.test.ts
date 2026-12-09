@@ -36,3 +36,28 @@ describe('summarizeSignal', () => {
     expect(summarizeSignal({ foo: 1 })).toEqual({ kind: 'other' });
   });
 });
+
+describe('summarizeCandidatePairs', () => {
+  it('labels pairs by candidate type without addresses', async () => {
+    const { summarizeCandidatePairs } = await import('@/rtc/signal-log');
+    const out = summarizeCandidatePairs([
+      {
+        id: 'L1',
+        type: 'local-candidate',
+        protocol: 'udp',
+        candidateType: 'host',
+        address: '192.168.0.1',
+      },
+      { id: 'R1', type: 'remote-candidate', protocol: 'udp', candidateType: 'srflx' },
+      {
+        id: 'P',
+        type: 'candidate-pair',
+        localCandidateId: 'L1',
+        remoteCandidateId: 'R1',
+        state: 'in-progress',
+        requestsSent: 9,
+      },
+    ]);
+    expect(out).toEqual(['udp/host→udp/srflx in-progress req=9 resp=0']);
+  });
+});

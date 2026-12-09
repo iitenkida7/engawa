@@ -40,3 +40,24 @@ export function summarizeSignal(data: unknown): SignalSummary {
   const addr = address.endsWith('.local') ? 'mdns' : address.includes(':') ? 'ipv6' : 'ipv4';
   return { kind: 'candidate', type: f[7], proto: f[2]?.toLowerCase(), addr };
 }
+
+type StatEntry = Record<string, unknown> & { id?: string; type?: string };
+
+// Collapse a getStats report into one line per ICE candidate pair (types and
+// counters only, never addresses). Shows whether connectivity checks were sent
+// and whether any answer ever came back, e.g. "udp host→host waiting req=12 resp=0".
+export function summarizeCandidatePairs(stats: Iterable<StatEntry>): string[] {
+  const all = [...stats];
+  const byId = new Map<string, StatEntry>();
+  for (const s of all) if (s.id) byId.set(s.id, s);
+  const label = (id: unknown) => {
+    const c = typeof id === 'string' ? byId.get(id) : undefined;
+    return c ? `${String(c.protocol ?? '?')}/${String(c.candidateType ?? '?')}` : '?';
+  };
+  return all
+    .filter((s) => s.type === 'candidate-pair')
+    .map(
+      (p) =>
+        `${label(p.localCandidateId)}→${label(p.remoteCandidateId)} ${String(p.state)}${p.nominated ? ' nominated' : ''} req=${Number(p.requestsSent ?? 0)} resp=${Number(p.responsesReceived ?? 0)}`,
+    );
+}

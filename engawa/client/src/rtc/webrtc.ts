@@ -12,7 +12,7 @@ import {
 import { fetchIceServers } from '@/rtc/ice';
 import { diffRtcStats, type RtcConn, type RtcSnapshot, summarizeRtcStats } from '@/rtc/rtcstats';
 import { transformSdp } from '@/rtc/sdp';
-import { summarizeSignal } from '@/rtc/signal-log';
+import { summarizeCandidatePairs, summarizeSignal } from '@/rtc/signal-log';
 import { JITTER_BUFFER_TARGET_MS, tuneReceivers } from '@/rtc/tune';
 
 // Fixed mic send-bitrate ceiling (bps). The encoder still adapts down to the
@@ -396,6 +396,22 @@ export class WebRtcManager {
 
     peer.on('iceStateChange', (iceConnectionState: string) => {
       logNet('peer-ice', { peer: remoteUserId, state: iceConnectionState });
+      if (iceConnectionState === 'checking') {
+        // Still not connected after 6s: record why (which candidate pairs were
+        // tried, and whether any check got an answer).
+        setTimeout(() => {
+          const pc = getPc(peer);
+          if (!pc || pc.iceConnectionState !== 'checking') return;
+          pc.getStats()
+            .then((report) => {
+              logNet('ice-stuck', {
+                peer: remoteUserId,
+                pairs: summarizeCandidatePairs(report.values()),
+              });
+            })
+            .catch(() => {});
+        }, 6000);
+      }
       this.events.onPeerIceState(remoteUserId, iceConnectionState);
     });
 
