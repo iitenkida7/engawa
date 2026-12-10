@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { netLogEntries, resetNetLog } from '@/core/netlog';
 import type { MediaManager } from '@/media/media';
 import type { RecorderManager } from '@/media/recorder';
@@ -424,5 +424,68 @@ describe('RemoteMediaView stall detection (issue #312)', () => {
     } finally {
       Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     }
+  });
+});
+
+describe('RemoteMediaView camera receipts (rtc/cam-delivery)', () => {
+  let view: RemoteMediaView;
+  let players: Map<string, PlayerState>;
+  let frames: ReturnType<typeof installFrameCallback>;
+
+  beforeEach(() => {
+    frames = installFrameCallback();
+    ({ view, players } = setup());
+    players.set('a', player('a', 'Alice'));
+  });
+  afterEach(() => frames.uninstall());
+
+  const setPaused = (value: boolean) =>
+    Object.defineProperty(tileOf('a').querySelector('video')!, 'paused', {
+      value,
+      configurable: true,
+    });
+  const showTile = (width: number) =>
+    Object.defineProperty(tileOf('a'), 'clientWidth', { value: width, configurable: true });
+
+  it('is seen only once a frame has rendered, and missing when frames stop', () => {
+    const { stream, setMuted } = makeCamStream('cam-a');
+    view.attachRemoteStream('a', stream, 'cam');
+    showTile(180);
+    setPaused(false);
+    expect(view.camReceipt('a', performance.now())).toBe('missing');
+    frames.frame();
+    const now = performance.now();
+    expect(view.camReceipt('a', now)).toBe('seen');
+    expect(view.camReceipt('a', now + STALL_MS + 1)).toBe('missing');
+    setMuted(true);
+    expect(view.camReceipt('a', now)).toBe('missing');
+  });
+
+  it('is missing while the browser refuses to play it, even as frames arrive', () => {
+    view.attachRemoteStream('a', makeCamStream('cam-a').stream, 'cam');
+    showTile(180);
+    setPaused(true);
+    frames.frame();
+    expect(view.camReceipt('a', performance.now())).toBe('missing');
+    setPaused(false);
+    expect(view.camReceipt('a', performance.now())).toBe('seen');
+  });
+
+  it('cannot tell while the tile is out of view', () => {
+    view.attachRemoteStream('a', makeCamStream('cam-a').stream, 'cam');
+    showTile(0);
+    expect(view.camReceipt('a', performance.now())).toBe('unknown');
+  });
+
+  it('sums up on the self preview who does not get our camera', () => {
+    const badge = () => document.querySelector<HTMLElement>('#self-preview .cam-delivery');
+    const none = { seeing: [], waiting: [], notArriving: [], unknown: [] };
+    view.setCamDelivery({ ...none, notArriving: ['a'] });
+    expect(badge()?.textContent).toContain('Alice');
+    expect(badge()?.classList.contains('missing')).toBe(true);
+    view.setCamDelivery({ ...none, seeing: ['a'] });
+    expect(badge()?.classList.contains('missing')).toBe(false);
+    view.setCamDelivery(null);
+    expect(badge()).toBeNull();
   });
 });

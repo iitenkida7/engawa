@@ -25,6 +25,7 @@ import {
   showReplacedOverlay,
 } from '@/core/tab-identity';
 import {
+  type CamReceipt,
   type GroupMethod,
   type Outfit,
   PLAYER_RADIUS,
@@ -48,6 +49,7 @@ import {
   isHeldSpeaking,
   shouldPauseCamPull,
 } from '@/rtc/cam-bitrate';
+import { CamDelivery, ReceiptSender } from '@/rtc/cam-delivery';
 import { diagnoseConns, peerQualityRows } from '@/rtc/diag';
 import { MeshRecovery } from '@/rtc/mesh-recovery';
 import {
@@ -270,6 +272,10 @@ export class App {
   private occludedKey = '';
   // Throttle for the remote-video stall check (#312, see RemoteMediaView.tickStalls).
   private lastStallTick = 0;
+  // Who sees our camera, and what we told others about theirs (tickCamDelivery).
+  private camDelivery = new CamDelivery();
+  private receiptSender = new ReceiptSender();
+  private camOnAt: number | null = null;
 
   // Call-quality sampling (issue #182): every QUALITY_SAMPLE_INTERVAL_MS the
   // active transport's stats are folded into one QualitySample and appended to
@@ -1373,6 +1379,12 @@ export class App {
         this.rtc.applyRemoteStreamMeta(msg.from, msg.streamId, msg.kind);
         break;
       }
+      case 'cam-receipt': {
+        if (this.camDelivery.receive(msg.from, msg.receipt, performance.now())) {
+          logNet('cam-receipt', { peer: msg.from, receipt: msg.receipt });
+        }
+        break;
+      }
       case 'rtc-restart': {
         // A group peer asks us to rebuild our dead pair (issue #184).
         this.meshRecovery.onRestartRequest(msg.from);
@@ -1689,6 +1701,7 @@ export class App {
     if (now - this.lastStallTick > 500) {
       this.lastStallTick = now;
       this.view.tickStalls(now, this.downTierState.tier);
+      this.tickCamDelivery(now);
     }
 
     // Who is close enough to talk to but behind a wall (~7Hz).
@@ -2152,6 +2165,28 @@ export class App {
       if (this.sfuMembers.has(id) && dir.tracks.length > 0) return true;
     }
     return false;
+  }
+
+  // Tell everyone whose camera is on whether we see it, and show on our own
+  // preview whether they see ours (rtc/cam-delivery).
+  private tickCamDelivery(now: number) {
+    const members = [...(this.currentMethod === 'sfu' ? this.sfuMembers : this.meshMembers)].filter(
+      (id) => id !== this.myId,
+    );
+
+    const seen = new Map<string, CamReceipt>();
+    for (const id of members) {
+      if (this.players.get(id)?.isVideoOn) seen.set(id, this.view.camReceipt(id, now));
+    }
+    for (const [to, receipt] of this.receiptSender.due(seen, now)) {
+      this.net.send({ type: 'cam-receipt', to, receipt });
+    }
+
+    if (this.media.camOn) this.camOnAt ??= now;
+    else this.camOnAt = null;
+    this.view.setCamDelivery(
+      this.camOnAt === null ? null : this.camDelivery.summarize(members, this.camOnAt, now),
+    );
   }
 
   // Pick each SFU camera's simulcast layer by its rendered tile width (issue

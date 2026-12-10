@@ -1130,6 +1130,31 @@
         width: 180px;
       }
 
+      /* Whether our camera reaches the others (rtc/cam-delivery). */
+      .cam-delivery {
+        position: absolute;
+        left: 4px;
+        right: 4px;
+        bottom: 4px;
+        z-index: 2;
+        width: fit-content;
+        max-width: calc(100% - 8px);
+        box-sizing: border-box;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 11px;
+        line-height: 1.4;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.6);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .cam-delivery.missing {
+        background: #c62f34;
+        white-space: normal;
+      }
+
       #self-preview .panel-body video {
         /* Mirror so motion matches the user's expectations of a mirror. */
         transform: scaleX(-1);

@@ -51,6 +51,10 @@ export type PlayerStatus = 'online' | 'away';
 // text: the receiver renders it in their own language.
 export type BusyReason = 'wait5' | 'wait10' | 'later';
 
+// What a viewer sees of a call member's camera: 'unknown' when it cannot tell
+// (its tab is in the background, or the tile is out of view).
+export type CamReceipt = 'seen' | 'missing' | 'unknown';
+
 export type ClientMessage =
   // `workspace` is legacy (single-space now); the client no longer sends it and
   // the server defaults it to a single constant. `password` gates entry when an
@@ -106,6 +110,8 @@ export type ClientMessage =
   // Mesh-peer recovery (issue #184): the non-initiator side of a dead pair asks
   // the elected initiator to rebuild it. Relayed 1:1 like signal.
   | { type: 'rtc-restart'; to: string }
+  // Tells a call member whether their camera is reaching us. Relayed 1:1.
+  | { type: 'cam-receipt'; to: string; receipt: CamReceipt }
   // A knock (call request) and its accept/decline reply, both relayed 1:1.
   | { type: 'knock'; to: string }
   | { type: 'knock-reply'; to: string; accept: boolean; reason?: BusyReason }
@@ -192,6 +198,8 @@ export type ServerMessage =
   | { type: 'stream-meta'; from: string; streamId: string; kind: StreamKind | 'removed' }
   // A group peer asks the recipient (their elected initiator) to rebuild the pair.
   | { type: 'rtc-restart'; from: string }
+  // A call member says whether our camera is reaching them.
+  | { type: 'cam-receipt'; from: string; receipt: CamReceipt }
   // An incoming knock, and the reply to a knock we sent.
   | { type: 'knock'; from: string; name: string }
   | { type: 'knock-reply'; from: string; name: string; accept: boolean; reason?: BusyReason }
