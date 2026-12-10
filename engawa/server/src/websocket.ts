@@ -8,6 +8,7 @@ import {
   generateSpawn,
   isAllowedReaction,
   isSpawnClear,
+  isValidCamReceipt,
   isValidStreamMetaKind,
   normalizeAnnotation,
   normalizeBool,
@@ -702,6 +703,15 @@ export function createWebSocketHandler(
           const target = clients.get(msg.to);
           if (!target?.data.joined || target.data.workspace !== ws.data.workspace) return;
           send(target, { type: 'rtc-restart', from: ws.data.userId });
+          break;
+        }
+
+        case 'cam-receipt': {
+          if (!ws.data.joined) return;
+          const target = clients.get(msg.to);
+          if (!target?.data.joined || target.data.workspace !== ws.data.workspace) return;
+          if (!isValidCamReceipt(msg.receipt)) return;
+          send(target, { type: 'cam-receipt', from: ws.data.userId, receipt: msg.receipt });
           break;
         }
 

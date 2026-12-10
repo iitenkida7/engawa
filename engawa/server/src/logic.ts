@@ -2,7 +2,15 @@
 // unit-tested in isolation. Behaviour must stay identical to the inline code
 // that previously lived in websocket.ts.
 
-import type { BusyReason, GroupMethod, Outfit, PlayerStatus, SfuTrack, StreamKind } from './types';
+import type {
+  BusyReason,
+  CamReceipt,
+  GroupMethod,
+  Outfit,
+  PlayerStatus,
+  SfuTrack,
+  StreamKind,
+} from './types';
 
 /** A pixel rect (map coordinates). */
 export type PixelRect = { x: number; y: number; w: number; h: number };
@@ -139,6 +147,11 @@ export const STREAM_ID_MAX_LENGTH = 128;
  */
 export function isValidStreamMetaKind(kind: unknown): kind is StreamKind | 'removed' {
   return kind === 'mic' || kind === 'cam' || kind === 'screen' || kind === 'removed';
+}
+
+/** True for a known `cam-receipt` value; anything else is dropped, not relayed. */
+export function isValidCamReceipt(receipt: unknown): receipt is CamReceipt {
+  return receipt === 'seen' || receipt === 'missing' || receipt === 'unknown';
 }
 
 /**

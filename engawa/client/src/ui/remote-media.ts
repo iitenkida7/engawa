@@ -1,6 +1,6 @@
-import { t } from '@/core/i18n';
+import { getLang, t } from '@/core/i18n';
 import { logNet } from '@/core/netlog';
-import type { AnnotateBody, StreamKind } from '@/core/types';
+import type { AnnotateBody, CamReceipt, StreamKind } from '@/core/types';
 import type { MediaManager } from '@/media/media';
 import type { RecorderManager } from '@/media/recorder';
 import {
@@ -10,6 +10,7 @@ import {
   SPEAKING_POLL_MS,
   type SpeakingDetector,
 } from '@/media/speaking';
+import type { CamDeliverySummary } from '@/rtc/cam-delivery';
 import { ShareAnnotator } from '@/ui/annotate';
 import { AutoplayGate } from '@/ui/autoplay';
 import { type FaceEntry, FacePipView, isFacePipSupported } from '@/ui/face-pip';
@@ -24,6 +25,7 @@ import {
   INITIAL_STALL_STATE,
   isNetworkStall,
   STALL_ATTACH_GRACE_MS,
+  STALL_MS,
   type StallReason,
   type StallState,
   stalledRecently,
@@ -160,6 +162,7 @@ export class RemoteMediaView {
 
   private selfPreviewEl: HTMLDivElement;
   private selfPreviewLabelEl: HTMLSpanElement;
+  private camDeliveryEl: HTMLDivElement | null = null;
   private selfVideoEl: HTMLVideoElement;
   private selfNoVideoEl: HTMLDivElement;
   private selfNoVideoInitialsEl: HTMLSpanElement;
@@ -897,6 +900,65 @@ export class RemoteMediaView {
     // re-flow whenever its visibility flips (issue #175).
     if (wasHidden !== this.selfPreviewEl.classList.contains('hidden')) this.reflowLayout();
     else if (camChanged && this.facePip.isOpen()) this.facePip.sync(this.faceEntries());
+  }
+
+  // ============= Own camera delivery =============
+  // Sum up on our own preview whom our camera reaches (null = nothing to say:
+  // camera off, or nobody in the call). The tooltip lists everyone by state.
+  setCamDelivery(s: CamDeliverySummary | null) {
+    const people = s ? [s.seeing, s.waiting, s.notArriving, s.unknown] : [];
+    if (!s || people.every((ids) => ids.length === 0)) {
+      this.camDeliveryEl?.remove();
+      this.camDeliveryEl = null;
+      return;
+    }
+    const names = (ids: string[]) =>
+      ids
+        .map((id) => this.players.get(id)?.name || id.slice(0, 6))
+        .join(getLang() === 'ja' ? '、' : ', ');
+    let text: string;
+    if (s.notArriving.length > 0) {
+      const shown = names(s.notArriving.slice(0, 2));
+      const n = s.notArriving.length - 2;
+      text =
+        n > 0
+          ? t('camDelivery.missingMore', { names: shown, n })
+          : t('camDelivery.missing', { names: shown });
+    } else if (s.waiting.length > 0) text = t('camDelivery.waiting');
+    else if (s.seeing.length > 0) text = t('camDelivery.ok', { n: s.seeing.length });
+    else text = t('camDelivery.unknown');
+    const title = [
+      ['camDelivery.rowMissing', s.notArriving] as const,
+      ['camDelivery.rowWaiting', s.waiting] as const,
+      ['camDelivery.rowSeeing', s.seeing] as const,
+      ['camDelivery.rowUnknown', s.unknown] as const,
+    ]
+      .filter(([, ids]) => ids.length > 0)
+      .map(([key, ids]) => t(key, { names: names(ids) }))
+      .join('\n');
+
+    if (!this.camDeliveryEl) {
+      this.camDeliveryEl = document.createElement('div');
+      this.selfPreviewEl.querySelector('.panel-body')?.appendChild(this.camDeliveryEl);
+    }
+    const el = this.camDeliveryEl;
+    el.className = s.notArriving.length > 0 ? 'cam-delivery missing' : 'cam-delivery';
+    if (el.textContent !== text) el.textContent = text;
+    if (el.title !== title) el.title = title;
+  }
+
+  // What we see of a call member's camera, for the receipt we send them.
+  camReceipt(userId: string, now: number): CamReceipt {
+    if (document.hidden || this.tileShown(userId) === false) return 'unknown';
+    const tile = this.remoteTiles.get(userId);
+    if (!tile?.hasCam || tile.trackMuted) return 'missing';
+    // Autoplay was refused: the tile stays black although frames keep arriving.
+    if (tile.video.paused) return 'missing';
+    // No frame clock in this browser: an unmuted track is the best we know.
+    if (tile.lastFrameAt === Number.POSITIVE_INFINITY) return 'seen';
+    // A clock ahead of now is the attach grace: no frame has rendered yet.
+    const age = now - tile.lastFrameAt;
+    return age >= 0 && age < STALL_MS ? 'seen' : 'missing';
   }
 
   // ============= Mute indicator =============
