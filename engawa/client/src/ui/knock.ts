@@ -102,6 +102,7 @@ export class KnockController {
         })),
       ],
       KNOCK_COOLDOWN_MS,
+      'stacked',
     );
   }
 

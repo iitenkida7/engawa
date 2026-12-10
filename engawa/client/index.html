@@ -2075,6 +2075,17 @@
         box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
       }
 
+      /* Message on top, buttons in a column: the knock toast has four long
+         buttons, which side by side crushed the message to one character wide. */
+      .toast.stacked {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .toast.stacked .toast-actions {
+        flex-direction: column;
+      }
+
       .toast.error {
         border-color: #c44a54;
         background: rgba(48, 26, 30, 0.98);
