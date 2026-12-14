@@ -30,15 +30,17 @@ export class Toasts {
   // An actionable toast with buttons. Returns a dismiss fn so callers can close
   // it early (e.g. when superseded). Clicking any action dismisses it first.
   // `timeoutMs` of 0 means it never auto-dismisses.
-  action(text: string, actions: ToastAction[], timeoutMs = 20000): () => void {
-    return this.make(text, actions, timeoutMs);
+  // `variant: 'stacked'` puts the message on top and the buttons in a column
+  // (for a toast with several long choices, e.g. the knock reply).
+  action(text: string, actions: ToastAction[], timeoutMs = 20000, variant?: 'stacked'): () => void {
+    return this.make(text, actions, timeoutMs, variant);
   }
 
   private make(
     text: string,
     actions: ToastAction[],
     timeoutMs: number,
-    variant?: 'error',
+    variant?: 'error' | 'stacked',
   ): () => void {
     const el = document.createElement('div');
     el.className = variant ? `toast ${variant}` : 'toast';
