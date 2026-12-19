@@ -198,6 +198,12 @@ const STR: Record<string, Record<Lang, string>> = {
     en: '🧍 Edit avatar & photo',
   },
   'toolbar.shortcuts': { ja: '⌨ キーバインド一覧', en: '⌨ Keyboard shortcuts' },
+  'toolbar.reconnectMedia': { ja: '🔄 音声・映像を再接続', en: '🔄 Reconnect audio & video' },
+  'app.reconnectMedia': {
+    ja: '音声・映像を再接続しています…',
+    en: 'Reconnecting audio & video…',
+  },
+  'app.reconnectMediaNone': { ja: '再接続する通話がありません', en: 'No call to reconnect' },
   'toolbar.testNotify': { ja: '🔔 通知をテスト', en: '🔔 Test notification' },
   'toolbar.facePip': {
     ja: '🪟 画面共有中に顔を小窓に出す（Chrome / Edge）',
