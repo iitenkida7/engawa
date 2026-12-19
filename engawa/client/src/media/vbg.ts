@@ -121,7 +121,7 @@ export interface BgImagePreset {
   thumbUrl: string;
 }
 
-// `import.meta.glob` is a Vite build-time macro (undefined under bun test), so
+// `import.meta.glob` is a Vite build-time macro (undefined under Bun before 1.5), so
 // resolve it lazily behind a guard — importing this module in a unit test must
 // not throw (mirrors world/character.ts). Vite rewrites each match to a URL.
 let imagePresetCache: BgImagePreset[] | null = null;

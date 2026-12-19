@@ -8,6 +8,7 @@ import {
   buildImagePresets,
   choiceLabel,
   downscaleSize,
+  imagePresets,
   isProcessingChoice,
   parseVbgChoice,
   serializeVbgChoice,
@@ -25,8 +26,14 @@ describe('vbg preset registry', () => {
     expect(ids).not.toContain(VBG_CUSTOM);
   });
 
-  it('allChoices lists off, blur, every preset, then custom', () => {
-    expect(allChoices()).toEqual([VBG_OFF, VBG_BLUR, ...BG_PRESETS.map((p) => p.id), VBG_CUSTOM]);
+  it('allChoices lists off, blur, every preset, every bundled image, then custom', () => {
+    expect(allChoices()).toEqual([
+      VBG_OFF,
+      VBG_BLUR,
+      ...BG_PRESETS.map((p) => p.id),
+      ...imagePresets().map((p) => p.id),
+      VBG_CUSTOM,
+    ]);
   });
 });
 

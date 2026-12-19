@@ -59,7 +59,7 @@ const DIR_ROW: Record<Direction, number> = { up: 0, left: 1, down: 2, right: 3 }
 
 // Vite resolves every bundled sheet to a URL at build time; match a manifest's
 // relative path against the (longer, absolute) glob key by suffix. `import.meta.
-// glob` is a Vite build-time macro (undefined under bun test), so resolve it
+// glob` is a Vite build-time macro (undefined under Bun before 1.5), so resolve it
 // lazily behind a guard — merely importing this module (e.g. via canvas.ts in a
 // unit test) must not throw.
 let sheetMap: Record<string, string> | null = null;
