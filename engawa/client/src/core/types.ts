@@ -47,6 +47,10 @@ export type AnnotateBody = {
   end?: boolean;
 };
 
+// What a viewer sees of a call member's camera: 'unknown' when it cannot tell
+// (its tab is in the background, or the tile is out of view).
+export type CamReceipt = 'seen' | 'missing' | 'unknown';
+
 export type ClientMessage =
   // Single-space now: the client no longer sends `workspace`. `password` is only
   // present when an access password is configured (verified pre-join).
@@ -102,6 +106,8 @@ export type ClientMessage =
   // the elected initiator to rebuild it (only the initiator can send the fresh
   // offer). Relayed 1:1 like signal.
   | { type: 'rtc-restart'; to: string }
+  // Tells a call member whether their camera is reaching us. Relayed 1:1.
+  | { type: 'cam-receipt'; to: string; receipt: CamReceipt }
   // A knock (call request) and its accept/decline reply, both relayed 1:1.
   | { type: 'knock'; to: string }
   | { type: 'knock-reply'; to: string; accept: boolean; reason?: BusyReason }
@@ -178,6 +184,8 @@ export type ServerMessage =
   | { type: 'stream-meta'; from: string; streamId: string; kind: StreamKind | 'removed' }
   // A group peer asks us (their elected initiator) to rebuild the mesh pair.
   | { type: 'rtc-restart'; from: string }
+  // A call member says whether our camera is reaching them.
+  | { type: 'cam-receipt'; from: string; receipt: CamReceipt }
   // An incoming knock, and the reply to a knock we sent.
   | { type: 'knock'; from: string; name: string }
   | { type: 'knock-reply'; from: string; name: string; accept: boolean; reason?: BusyReason }

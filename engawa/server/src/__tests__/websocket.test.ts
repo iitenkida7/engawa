@@ -1393,6 +1393,27 @@ describe('createWebSocketHandler — rtc-restart relay', () => {
   });
 });
 
+describe('createWebSocketHandler — cam-receipt relay', () => {
+  test('relays a valid receipt 1:1, and nothing invalid, foreign or unjoined', () => {
+    const clients = new Map<string, ServerWebSocket<WsData>>();
+    const handler = createWebSocketHandler(clients);
+    const a = makeWs({ workspace: 'ws1', joined: true });
+    const b = makeWs({ workspace: 'ws1', joined: true });
+    const other = makeWs({ workspace: 'ws2', joined: true });
+    const lurker = makeWs({ workspace: 'ws1', joined: false });
+    for (const ws of [a, b, other, lurker]) handler.open!(ws);
+
+    deliver(handler, a, { type: 'cam-receipt', to: b.data.userId, receipt: 'missing' });
+    expect(b.sent).toEqual([{ type: 'cam-receipt', from: a.data.userId, receipt: 'missing' }]);
+
+    deliver(handler, a, { type: 'cam-receipt', to: b.data.userId, receipt: 'x' as 'seen' });
+    deliver(handler, a, { type: 'cam-receipt', to: other.data.userId, receipt: 'seen' });
+    deliver(handler, lurker, { type: 'cam-receipt', to: b.data.userId, receipt: 'seen' });
+    expect(b.sent).toHaveLength(1);
+    expect(other.sent).toHaveLength(0);
+  });
+});
+
 describe('createWebSocketHandler — session resume (issue #187)', () => {
   function joinedWelcome(ws: FakeWs) {
     return ws.sent.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>;

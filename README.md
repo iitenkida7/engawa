@@ -37,7 +37,7 @@ remote work loses, the minute of talk you never scheduled, and keeps it light an
 |---|---|---|
 | 🚶 | Move around | Arrow keys, `h` `j` `k` `l` (vim) or `w` `a` `s` `d`. Click a tile to walk there |
 | 🔊 | Proximity voice | Audio connects by itself within a radius, and drops when you leave |
-| 📷 | Video | Turn the camera on to show your face. Whoever is speaking gets a lit border |
+| 📷 | Video | Turn the camera on to show your face. Whoever is speaking gets a lit border. Your own preview shows whether the others can see you |
 | 🖥 | Screen share | One click. Switch between a small window, a side panel and full screen |
 | 🪟 | Faces stay visible while sharing | Their camera tile mirrors into an always-on-top window (Chrome / Edge, for single-display setups). Off by default — tick "🪟 Face in a small window while screen sharing" in the ⋯ menu |
 | ⏺ | Recording | Records the screen share and every camera with everyone's audio, in the browser. **The file downloads when you press ■ stop.** While recording, a "REC + elapsed" badge sits top-right and the tab title shows "● REC"; closing the tab without stopping saves what was recorded so far (filename gets `-autosave`) |
