@@ -22,11 +22,25 @@ function defaultStorage(): KeyValue | null {
   }
 }
 
+// Dev-server only: `?cid=<name>` makes this tab a distinct person even though
+// every tab of one browser shares localStorage. Lets two tabs (or a script) join
+// as two users without a second browser profile. Never active in a prod build.
+export function devClientIdOverride(search: string, isDev: boolean): string | null {
+  if (!isDev) return null;
+  const v = new URLSearchParams(search).get('cid');
+  return v && /^[A-Za-z0-9-]{1,64}$/.test(v) ? v : null;
+}
+
 /** The browser's persistent id, minted and saved on first use. */
 export function loadClientId(
   storage: KeyValue | null = defaultStorage(),
   mint: () => string = () => crypto.randomUUID(),
+  override: string | null = devClientIdOverride(
+    globalThis.location?.search ?? '',
+    import.meta.env?.DEV === true,
+  ),
 ): string {
+  if (override) return override;
   try {
     const stored = storage?.getItem(CLIENT_ID_KEY);
     if (stored && /^[A-Za-z0-9-]{1,64}$/.test(stored)) return stored;

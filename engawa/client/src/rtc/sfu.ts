@@ -10,6 +10,7 @@ import {
   sfuCamSimulcast,
 } from '@/rtc/cam-bitrate';
 import { fetchIceServers } from '@/rtc/ice';
+import { hasTurnServer, RelayFallback } from '@/rtc/relay-fallback';
 import {
   diffRtcStats,
   type RtcConn,
@@ -139,6 +140,7 @@ class SfuApiError extends Error {
 
 export class SfuManager {
   private events: SfuEvents;
+  private relayFallback = new RelayFallback();
 
   private pc: RTCPeerConnection | null = null;
   // Aborted in closeAll to detach the PC's 'track'/'connectionstatechange'
@@ -646,7 +648,16 @@ export class SfuManager {
     // closeAll ran during the fetch: building the PC now would leave a ghost
     // transport behind (issue #196).
     this.assertCurrentOp();
-    const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+    // After a PC that never connected (direct path blocked), rebuild through
+    // TURN only. See rtc/relay-fallback.ts.
+    const relay = hasTurnServer(iceServers) && this.relayFallback.shouldRelay('sfu', Date.now());
+    const createdAt = Date.now();
+    let everConnected = false;
+    const pc = new RTCPeerConnection({
+      iceServers,
+      bundlePolicy: 'max-bundle',
+      ...(relay ? { iceTransportPolicy: 'relay' as const } : {}),
+    });
     const abort = new AbortController();
     this.pcAbort = abort;
     const signal = abort.signal;
@@ -682,8 +693,13 @@ export class SfuManager {
       'connectionstatechange',
       () => {
         if (this.closed) return;
-        if (pc.connectionState === 'connected') this.events.onConnected();
-        else if (isSfuTransportFailed(pc.connectionState)) this.events.onFailed();
+        if (pc.connectionState === 'connected') {
+          everConnected = true;
+          this.events.onConnected();
+        } else if (isSfuTransportFailed(pc.connectionState)) {
+          this.relayFallback.noteClosed('sfu', everConnected, Date.now() - createdAt, Date.now());
+          this.events.onFailed();
+        }
       },
       { signal },
     );
