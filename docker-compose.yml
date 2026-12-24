@@ -29,6 +29,8 @@ services:
       - CLOUDFLARE_TURN_TOKEN_SECRET=${CLOUDFLARE_TURN_TOKEN_SECRET:-}
       - CLOUDFLARE_REALTIME_APP_ID=${CLOUDFLARE_REALTIME_APP_ID:-}
       - CLOUDFLARE_REALTIME_APP_TOKEN=${CLOUDFLARE_REALTIME_APP_TOKEN:-}
+      # Transcription (Soniox). Unset → the transcribe button is hidden.
+      - SONIOX_API_KEY=${SONIOX_API_KEY:-}
       - ACCESS_PASSWORD=${ACCESS_PASSWORD:-}
       # Entry tickets (docs/entry-token.md): ENTRY_MODE=token gates entry on a
       # ticket the control plane signs with CONTROL_PLANE_TOKEN. Both unset →

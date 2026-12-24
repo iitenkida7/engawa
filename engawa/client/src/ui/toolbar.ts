@@ -63,7 +63,6 @@ export class ToolbarController {
   private isDebugOpen: () => boolean;
   private onToggleTranscript: () => void;
   private isTranscribing: () => boolean;
-  private onOpenTranscriptSettings: () => void;
   private getTranscribingPeerNames: () => string[];
   private getTranscripts: () => { id: number; label: string; shown: boolean }[];
   private onOpenTranscript: (id: number) => void;
@@ -118,7 +117,6 @@ export class ToolbarController {
     // is being tried out.
     onToggleTranscript: () => void;
     isTranscribing: () => boolean;
-    onOpenTranscriptSettings: () => void;
     // Peers in this call who are transcribing, so the menu carries the privacy
     // notice after the toast that announced it has gone.
     getTranscribingPeerNames: () => string[];
@@ -143,7 +141,6 @@ export class ToolbarController {
     this.isDebugOpen = opts.isDebugOpen;
     this.onToggleTranscript = opts.onToggleTranscript;
     this.isTranscribing = opts.isTranscribing;
-    this.onOpenTranscriptSettings = opts.onOpenTranscriptSettings;
     this.getTranscribingPeerNames = opts.getTranscribingPeerNames;
     this.getTranscripts = opts.getTranscripts;
     this.onOpenTranscript = opts.onOpenTranscript;
@@ -890,9 +887,6 @@ export class ToolbarController {
     );
     // Camera quality lab: a standalone page comparing the SFU simulcast layers.
     addItem(t('toolbar.cameraLab'), () => window.open('/camera-lab.html', '_blank'));
-    // Transcription (#364): start/stop lives on the toolbar button; the Groq key
-    // setting stays here so a stored key can be changed or removed.
-    addItem(t('toolbar.transcriptSettings'), () => this.onOpenTranscriptSettings());
     addItem((this.recReminderEnabled ? '✓ ' : '') + t('toolbar.recReminder'), () =>
       this.toggleRecReminder(),
     );

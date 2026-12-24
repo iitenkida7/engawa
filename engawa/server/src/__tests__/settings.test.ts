@@ -287,7 +287,7 @@ describe('fetchSettings', () => {
 });
 
 describe('transcription keys', () => {
-  test('a control plane cannot supply GROQ_API_KEY', () => {
-    expect(parseSettings({ GROQ_API_KEY: 'gsk_x' })).toEqual({});
+  test('a control plane cannot supply SONIOX_API_KEY', () => {
+    expect(parseSettings({ SONIOX_API_KEY: 'x' })).toEqual({});
   });
 });

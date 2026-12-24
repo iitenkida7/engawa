@@ -1,5 +1,5 @@
 // Utterance segmentation for speech-to-text: decide where one chunk of speech
-// ends and the next begins, so each POST to the API is a whole thought rather
+// ends and the next begins, so each request to the API is a whole thought rather
 // than an arbitrary slice of the clock.
 //
 // The tap worklet (media/pcm-tap-worklet.ts) hands us fixed 100ms blocks with
@@ -27,9 +27,9 @@ export const SPEECH_RMS = 0.01;
 // inside a sentence, short enough that a reply lands in its own segment.
 export const SILENCE_MS = 900;
 
-// Hard cap on one segment. Whisper reasons over a 30s window, so cutting below
-// that keeps every request inside the model's comfort zone even when someone
-// talks without pausing.
+// Hard cap on one segment, so someone who talks without pausing still sees their
+// words appear, and a stream stays well inside the server's per-stream cap
+// (server soniox.ts).
 export const MAX_SEGMENT_MS = 25_000;
 
 // Segments with less actual speech than this are dropped unsent: a cough or a

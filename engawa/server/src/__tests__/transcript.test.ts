@@ -7,7 +7,7 @@ import {
   TRANSCRIPT_MAX_LENGTH,
 } from '../logic';
 
-// Live transcription relay (Groq speech-to-text, run in the browser). The audio
+// Live transcription relay (Soniox speech-to-text, streamed from the browser). The audio
 // never reaches this server — it only validates the resulting text and passes
 // it to the sender's own call.
 

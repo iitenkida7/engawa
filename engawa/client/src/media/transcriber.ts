@@ -3,15 +3,15 @@
 // One tap per person — the local mic and every remote mic arrive as separate
 // streams, so who said what falls out of the plumbing instead of needing
 // speaker diarisation. Each tap feeds media/segmenter.ts, which cuts the audio
-// at natural pauses; finished utterances are encoded as 16kHz WAV
-// (media/wav.ts) and posted to Groq's Whisper API (media/groq.ts) straight from
-// the browser, so audio still never touches our server (invariant #1).
+// at natural pauses; finished utterances are encoded as 16kHz PCM
+// (media/pcm.ts) and sent to Soniox (media/soniox.ts) straight from the browser,
+// so audio still never touches our server (invariant #1).
 //
 // The AudioContext is the shared one (media/speaking.ts): a per-person context
 // here would stack on top of the detectors and volume routes already tapping
 // the same streams, and a 5-person call would hit the browser's context cap.
 
-import { GroqAuthError, type RateLimit, transcribeAudio } from '@/media/groq';
+import { downsample, encodePcm16, TRANSCRIBE_SAMPLE_RATE } from '@/media/pcm';
 import type { PcmBlockMessage } from '@/media/pcm-tap-worklet';
 import pcmTapWorkletUrl from '@/media/pcm-tap-worklet?worker&url';
 import {
@@ -22,13 +22,18 @@ import {
   pushBlock,
   type SegmentState,
 } from '@/media/segmenter';
+import {
+  type FatalReason,
+  SonioxFatalError,
+  SonioxKeySource,
+  transcribeAudio,
+} from '@/media/soniox';
 import { getSharedAudioContext } from '@/media/speaking';
-import { downsample, encodeWav, TRANSCRIBE_SAMPLE_RATE } from '@/media/wav';
 
 // Lines of previous transcript fed back as context, so repeated names and
 // jargon keep one spelling across segments.
-const PROMPT_SEGMENTS = 3;
-const PROMPT_MAX_CHARS = 300;
+const CONTEXT_SEGMENTS = 3;
+const CONTEXT_MAX_CHARS = 300;
 
 type Tap = {
   source: MediaStreamAudioSourceNode;
@@ -43,11 +48,10 @@ type Tap = {
 export type TranscriberOptions = {
   // Called for each recognised utterance. `at` is when the utterance started.
   onTranscript: (speakerId: string, text: string, at: number) => void;
-  // Called when transcription had to stop (bad key, repeated failures).
-  onError: (message: string, fatal: boolean) => void;
-  // Called when Groq answers 429 (rate limit); the segment keeps retrying.
-  onRateLimited: (limit: RateLimit) => void;
-  getApiKey: () => string | null;
+  // Called on an error. With a `reason`, transcription had to stop.
+  onError: (message: string, reason: FatalReason | null) => void;
+  // Called when Soniox answers 429; the utterance keeps retrying.
+  onRateLimited: (attempt: number) => void;
   getLanguage: () => string;
   // Whether this person's tile is lit green right now (media/speaking.ts).
   // Audio only counts as speech while it is, so transcription hears exactly
@@ -61,9 +65,9 @@ export class TranscriberManager {
   private taps = new Map<string, Tap>();
   private workletLoaded = false;
   private running = false;
-  // Requests are serialised: Whisper-turbo returns a 25s segment in well under
-  // a second, and one queue keeps a busy call from fanning out into a burst
-  // that trips the rate limit.
+  private keys = new SonioxKeySource();
+  // One stream at a time: Soniox limits how many an account may have open (10 by
+  // default), and that is shared by every call in the office.
   private queue: Promise<void> = Promise.resolve();
   private recent: string[] = [];
   private abort: AbortController | null = null;
@@ -84,7 +88,7 @@ export class TranscriberManager {
     try {
       await this.ensureWorklet();
     } catch (err) {
-      this.opts.onError(String(err), true);
+      this.opts.onError(String(err), null);
       return false;
     }
     this.running = true;
@@ -133,7 +137,7 @@ export class TranscriberManager {
       };
       this.taps.set(userId, tap);
     } catch (err) {
-      this.opts.onError(String(err), false);
+      this.opts.onError(String(err), null);
     }
   }
 
@@ -164,37 +168,34 @@ export class TranscriberManager {
   }
 
   // Encode now, not when the request goes out: a queued segment then waits as
-  // the 16kHz 16-bit WAV it will be sent as (about 1/6 of the 48kHz float
+  // the 16kHz 16-bit PCM it will be sent as (about 1/6 of the 48kHz float
   // samples), held in a Blob rather than on the JS heap. A backlog while the API
   // is rate-limiting or the network is down stays small without dropping
   // anything.
   private enqueue(userId: string, samples: Float32Array, startedAt: number) {
     const signal = this.abort?.signal;
     const rate = getSharedAudioContext().sampleRate;
-    const wav = new Blob([encodeWav(downsample(samples, rate), TRANSCRIBE_SAMPLE_RATE)], {
-      type: 'audio/wav',
-    });
+    const pcm = new Blob([encodePcm16(downsample(samples, rate))]);
     this.queue = this.queue.then(async () => {
       if (!this.running || signal?.aborted) return;
-      const apiKey = this.opts.getApiKey();
-      if (!apiKey) return;
       try {
-        const text = await transcribeAudio(wav, {
-          apiKey,
+        const text = await transcribeAudio(pcm, {
+          keys: this.keys,
+          sampleRate: TRANSCRIBE_SAMPLE_RATE,
           language: this.opts.getLanguage(),
-          prompt: this.recent.join(' ').slice(-PROMPT_MAX_CHARS) || undefined,
+          context: this.recent.join(' ').slice(-CONTEXT_MAX_CHARS) || undefined,
           signal,
-          onRateLimited: (limit) => this.opts.onRateLimited(limit),
+          onRateLimited: (attempt) => this.opts.onRateLimited(attempt),
         });
         if (!text || !this.running) return;
         this.recent.push(text);
-        if (this.recent.length > PROMPT_SEGMENTS) this.recent.shift();
+        if (this.recent.length > CONTEXT_SEGMENTS) this.recent.shift();
         this.opts.onTranscript(userId, text, startedAt);
       } catch (err) {
         if (signal?.aborted) return;
-        const fatal = err instanceof GroqAuthError;
-        this.opts.onError(err instanceof Error ? err.message : String(err), fatal);
-        if (fatal) this.stop();
+        const reason = err instanceof SonioxFatalError ? err.reason : null;
+        this.opts.onError(err instanceof Error ? err.message : String(err), reason);
+        if (reason) this.stop();
       }
     });
   }

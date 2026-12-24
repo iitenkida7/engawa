@@ -135,13 +135,21 @@ function showTicketStep() {
 // password gate before the name step; otherwise go straight to the name step
 // (an open space never asks for a password).
 async function initLogin() {
+  // Transcription used to run on the user's own Groq key, kept here. Nothing
+  // reads it any more, so don't leave a credential behind.
+  localStorage.removeItem('engawa-groq-key');
   let passwordRequired = false;
   let entryMode = 'password';
   try {
     const res = await fetch('/api/config');
-    const cfg = (await res.json()) as { passwordRequired?: boolean; entryMode?: string };
+    const cfg = (await res.json()) as {
+      passwordRequired?: boolean;
+      entryMode?: string;
+      transcription?: boolean;
+    };
     passwordRequired = !!cfg.passwordRequired;
     entryMode = cfg.entryMode === 'token' ? 'token' : 'password';
+    document.getElementById('transcript-group')?.classList.toggle('hidden', !cfg.transcription);
   } catch {
     passwordRequired = false;
   }

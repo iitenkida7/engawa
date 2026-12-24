@@ -234,6 +234,9 @@ CLOUDFLARE_REALTIME_APP_TOKEN=
 # SFU に切り替わる人数（任意 — 既定 2 = 2 人以上の通話はすべて SFU 経由）
 SFU_PROMOTE_AT=
 
+# 文字起こし（Soniox。任意 — 未設定なら文字起こしボタンを出さない）
+SONIOX_API_KEY=
+
 # 入室パスワード（任意 — 設定すると入室時にパスワードを求める。未設定ならオープン）
 ACCESS_PASSWORD=
 
@@ -249,6 +252,7 @@ EVENT_INCLUDE_NAMES=
 - **TURN** を使う場合は Cloudflare Dashboard → Realtime → TURN で Token を作成して設定します。
 - **SFU** を使う場合は Cloudflare Dashboard → Realtime → SFU で App を作成し、App ID と Token を設定します。未設定でも全機能はメッシュで動作します（大人数時のスケールのみ制限されます）。
 - **SFU_PROMOTE_AT** は屋外グループが SFU に切り替わる人数です（既定 `2` = 2 人の会話も SFU 経由。接続の安定性を優先した既定値）。`4` にすると 2〜3 人は P2P メッシュのままになり、遅延が 1 ホップぶん減って SFU の帯域も使いません。会議室ゾーンは人数によらず常に SFU です。SFU 未設定ならこの値は無視されます。
+- **SONIOX_API_KEY** を設定すると、通話の文字起こしが使えます。[Soniox Console](https://console.soniox.com) で、リアルタイム音声認識と「Temporary API keys」の権限を付けたキーを作成します。キーはサーバーの外に出ません。ブラウザには短期キーだけを渡し、音声はブラウザから Soniox へ直接送ります。オフィスにいる人なら誰でも開始でき、料金はこの Soniox アカウントに請求されます。
 - **ACCESS_PASSWORD** を設定すると、入室時にパスワードが必要になります（名前入力の前に確認）。未設定ならパスワードは求めません。
 - **ENTRY_MODE=token** にすると、入室の可否を**コントロールプレーンに委ねます**。合言葉の代わりに、管理側が署名した
   短命の**入室券**付きリンク（`/?t=…`）で入室し、**表示名は券から取る**ので詐称できません（文字起こし・録画の記録が本物になります）。

@@ -346,9 +346,8 @@ const STR: Record<string, Record<Lang, string>> = {
   'notify.help.openSettings': { ja: '⚙ 通知設定を開く', en: '⚙ Open notification settings' },
   'notify.help.retest': { ja: 'もう一度テスト', en: 'Test again' },
 
-  // -- transcript (Groq speech-to-text) -------------------------------------
+  // -- transcript (Soniox speech-to-text)-----------------------------------
   'toolbar.transcriptTitle': { ja: '文字起こし', en: 'Transcribe' },
-  'toolbar.transcriptSettings': { ja: '📝 文字起こしの設定', en: '📝 Transcription settings' },
   'toolbar.recReminder': {
     ja: '⏺ 会議室で録画を忘れていたら知らせる',
     en: '⏺ Remind me to record in meeting rooms',
@@ -387,22 +386,22 @@ const STR: Record<string, Record<Lang, string>> = {
     en: 'Transcription is not supported in this browser',
   },
   'transcript.error': { ja: '文字起こしでエラー: {message}', en: 'Transcription error: {message}' },
-  'transcript.authError': {
-    ja: 'Groq の API キーが拒否されました。設定し直してください。',
-    en: 'Groq rejected the API key. Please set it again.',
+  'transcript.fatal.disabled': {
+    ja: 'このサーバーでは文字起こしが設定されていません',
+    en: 'Transcription is not set up on this server',
+  },
+  'transcript.fatal.auth': {
+    ja: '文字起こしを停止しました。サーバーの Soniox API キーが拒否されています（管理者に連絡してください）。',
+    en: 'Transcription stopped: Soniox rejected this server’s API key. Please tell the administrator.',
+  },
+  'transcript.fatal.quota': {
+    ja: '文字起こしを停止しました。Soniox の残高または月間上限に達しています（管理者に連絡してください）。',
+    en: 'Transcription stopped: the Soniox account is out of credit or over its monthly budget. Please tell the administrator.',
   },
   'transcript.rateLimited': {
-    ja: 'Groq の利用上限（{what}）に達しました。{wait}自動で再開します。',
-    en: 'Hit Groq\u2019s limit on {what}. Transcription resumes automatically {wait}.',
+    ja: 'Soniox の利用上限に達しています。空きしだい自動で再開します。',
+    en: 'Hit Soniox’s usage limit. Transcription catches up automatically once it clears.',
   },
-  'transcript.limit.RPM': { ja: '1 分あたりのリクエスト数', en: 'requests per minute' },
-  'transcript.limit.RPD': { ja: '1 日あたりのリクエスト数', en: 'requests per day' },
-  'transcript.limit.ASH': { ja: '1 時間あたりの音声秒数', en: 'audio seconds per hour' },
-  'transcript.limit.ASD': { ja: '1 日あたりの音声秒数', en: 'audio seconds per day' },
-  'transcript.limit.unknown': { ja: '無料枠など', en: 'usage (e.g. the free tier)' },
-  'transcript.wait.minutes': { ja: '約 {n} 分後に', en: 'in about {n} min' },
-  'transcript.wait.hours': { ja: '約 {n} 時間後に', en: 'in about {n} h' },
-  'transcript.wait.unknown': { ja: '解除されしだい', en: 'once it clears' },
   'transcript.summarize': {
     ja: 'ここまでを要約（この端末の AI で処理）',
     en: 'Summarize so far (runs on this device)',
@@ -426,25 +425,6 @@ const STR: Record<string, Record<Lang, string>> = {
     ja: 'マイクか通話相手がいないと文字起こしできません',
     en: 'Turn on your mic or join a call before transcribing',
   },
-  // -- transcript setup dialog ----------------------------------------------
-  'transcript.setupTitle': { ja: '文字起こしの設定', en: 'Transcription settings' },
-  'transcript.setupDesc': {
-    ja: '通話中の音声を Groq の Whisper API で文字起こしします。音声はブラウザから Groq へ直接送信され、engawa のサーバーは経由しません。API キーはこのブラウザにのみ保存されます。',
-    en: 'Transcribes the call with Groq\u2019s Whisper API. Audio goes from your browser straight to Groq and never passes through the engawa server. The API key is stored only in this browser.',
-  },
-  'transcript.setupPrivacy': {
-    ja: '通話相手の音声も送信されるため、開始すると全員に通知されます。',
-    en: 'Your call partners\u2019 audio is sent too, so everyone is notified when you start.',
-  },
-  'transcript.keyLabel': { ja: 'Groq API キー', en: 'Groq API key' },
-  'transcript.keyHelp': { ja: 'console.groq.com で発行', en: 'Create one at console.groq.com' },
-  'transcript.invalidKey': {
-    ja: 'キーの形式が正しくないようです（gsk_ で始まります）',
-    en: 'That does not look like a Groq key (they start with gsk_)',
-  },
-  'transcript.setupStart': { ja: '開始', en: 'Start' },
-  'transcript.setupSave': { ja: '保存', en: 'Save' },
-  'transcript.clearKey': { ja: 'キーを削除', en: 'Remove key' },
 
   // -- debug console --------------------------------------------------------
   'debug.title': { ja: '🐛 デバッグ — RTC 接続', en: '🐛 Debug — RTC connections' },

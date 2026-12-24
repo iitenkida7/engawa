@@ -88,7 +88,6 @@ import { SoundManager } from '@/ui/sounds';
 import { StatusMenu } from '@/ui/status-menu';
 import { type MediaSink, ToolbarController } from '@/ui/toolbar';
 import { sessionLabel, TranscriptPanel } from '@/ui/transcript';
-import { loadGroqKey, TranscriptSetup } from '@/ui/transcript-setup';
 import { CanvasRenderer } from '@/world/canvas';
 import { OUTFIT_COUNTS } from '@/world/character';
 import { InputManager } from '@/world/input';
@@ -122,12 +121,13 @@ const OCCLUSION_CHECK_RADIUS = 160;
 // often to keep localStorage writes cheap.
 const POS_STORAGE_KEY = 'engawa-pos';
 const POS_SAVE_INTERVAL_MS = 3000;
+// Failed tries of one utterance before a transcription rate limit is mentioned.
+const RATE_LIMIT_NOTIFY_ATTEMPT = 4;
 // Open menus and dialogs that sit on top of the meeting view. While one shows,
 // Esc is not taken as "back to the map" (see the 'map-view' shortcut).
 const ESC_OWNERS = [
   '.device-menu:not(.hidden)',
   '#avatar-editor:not(.hidden)',
-  '#transcript-setup:not(.hidden)',
   '#notify-help:not(.hidden)',
   '#keyhelp:not(.hidden)',
 ].join(', ');
@@ -154,13 +154,12 @@ export class App {
   private debug: DebugConsole;
   private transcriber: TranscriberManager;
   private transcriptPanel = new TranscriptPanel();
-  private transcriptSetup = new TranscriptSetup();
   // Peers who announced they are transcribing. Drives the button badge and
   // stops us starting a second, duplicate transcription of the same call.
   private transcribingPeers = new Set<string>();
-  // Groq limits this run already told the user about: while one holds, every
-  // queued segment hits the same 429, and once per limit is enough.
-  private rateLimitsNotified = new Set<string>();
+  // Whether this run already told the user that Soniox is limiting us: every
+  // utterance hits the same limit while it holds.
+  private rateLimitNotified = false;
   private toasts = new Toasts();
   private reactionToasts = new ReactionToasts();
   private roster = new RosterPanel({
@@ -481,43 +480,28 @@ export class App {
       },
     };
 
-    // Live transcription (Groq Whisper). One tap per speaker, posted straight
-    // from the browser to the API with the user's own key — our server only ever
-    // sees the resulting text, and only to relay it to the same call.
+    // Live transcription (Soniox). One tap per speaker, sent straight from the
+    // browser with a temporary key — our server only ever sees the resulting
+    // text, and only to relay it to the same call.
     this.transcriber = new TranscriberManager({
-      getApiKey: () => loadGroqKey(),
       getLanguage: () => getLang(),
       isSpeaking: (userId) => this.players.get(userId)?.isSpeaking ?? false,
       onTranscript: (speakerId, text, at) => this.onOwnTranscript(speakerId, text, at),
-      onError: (message, fatal) => {
-        // Transient failures already retried inside; only a rejected key is
-        // worth interrupting for, and it stops the run.
-        if (!fatal) {
-          console.warn('[transcript]', message);
-          return;
-        }
-        this.toasts.error(t('transcript.authError'));
+      onError: (message, reason) => {
+        console.warn('[transcript]', message);
+        // Transient failures already retried inside; only a server setup that
+        // can't work is worth interrupting for, and it stops the run.
+        if (!reason) return;
+        this.toasts.error(t(`transcript.fatal.${reason}`), 12_000);
         this.transcriptPanel.endLive();
         this.net.send({ type: 'transcribing', transcribing: false });
         this.toolbar.refresh();
-        this.transcriptSetup.open(() => void this.startTranscribing());
       },
-      onRateLimited: ({ kind, waitSec }) => {
-        // A wait under a minute (the per-minute limit in a busy call) clears
-        // through the retries before anyone would notice the delay.
-        if (waitSec !== null && waitSec < 60) return;
-        const key = kind ?? '';
-        if (this.rateLimitsNotified.has(key)) return;
-        this.rateLimitsNotified.add(key);
-        const what = kind ? t(`transcript.limit.${kind}`) : t('transcript.limit.unknown');
-        const minutes = waitSec === null ? null : Math.ceil(waitSec / 60);
-        const wait =
-          minutes === null
-            ? t('transcript.wait.unknown')
-            : minutes >= 120
-              ? t('transcript.wait.hours', { n: Math.round(minutes / 60) })
-              : t('transcript.wait.minutes', { n: minutes });
-        this.toasts.error(t('transcript.rateLimited', { what, wait }), 12_000);
+      onRateLimited: (attempt) => {
+        // Usually clears within a retry or two, before anyone would notice.
+        if (attempt < RATE_LIMIT_NOTIFY_ATTEMPT || this.rateLimitNotified) return;
+        this.rateLimitNotified = true;
+        this.toasts.error(t('transcript.rateLimited'), 12_000);
       },
     });
     // Follow remote mics as people join and leave the call.
@@ -555,7 +539,6 @@ export class App {
       isDebugOpen: () => this.debug.isOpen(),
       onToggleTranscript: () => this.toggleTranscript(),
       isTranscribing: () => this.transcriber.active,
-      onOpenTranscriptSettings: () => this.transcriptSetup.open(),
       getTranscribingPeerNames: () => this.transcribingPeerNames(),
       getTranscripts: () => {
         const shownId = this.transcriptPanel.shownId();
@@ -1907,8 +1890,8 @@ export class App {
     this.toolbar.setOthersRecording(names);
   }
 
-  // Start/stop transcribing the call. The audio leaves the browser for Groq, so
-  // this needs the user's own key and everyone in the call is told.
+  // Start/stop transcribing the call. The audio leaves the browser for
+  // Soniox, so everyone in the call is told.
   private toggleTranscript() {
     if (this.transcriber.active) {
       this.stopTranscribing();
@@ -1922,10 +1905,6 @@ export class App {
       const name = this.players.get(other)?.name ?? t('knock.someone');
       this.toasts.info(t('transcript.alreadyRunning', { name }));
       this.transcriptPanel.open();
-      return;
-    }
-    if (!loadGroqKey()) {
-      this.transcriptSetup.open(() => void this.startTranscribing());
       return;
     }
     void this.startTranscribing();
@@ -1947,7 +1926,7 @@ export class App {
     this.toolbar.refresh();
     // Each run gets a fresh transcript; earlier ones stay in the ▾ list.
     this.transcriptPanel.startNew();
-    this.rateLimitsNotified.clear();
+    this.rateLimitNotified = false;
   }
 
   // Stop transcribing and tell the call. The panel deliberately stays open:

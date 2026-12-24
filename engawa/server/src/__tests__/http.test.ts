@@ -49,6 +49,9 @@ function joined(path: string, init: RequestInit = {}) {
   });
 }
 
+// /api/config reports whether this is set; the tests pin it to unset.
+delete process.env.SONIOX_API_KEY;
+
 afterEach(() => {
   resetSettings();
 });
@@ -138,20 +141,52 @@ describe('/api/config (which gate the join screen shows)', () => {
   test('password mode with a password set asks for one', async () => {
     applySettings({ ENTRY_MODE: 'password', ACCESS_PASSWORD: 'open-sesame' });
     const res = await handler()(req('/api/config'));
-    expect(await res.json()).toEqual({ entryMode: 'password', passwordRequired: true });
+    expect(await res.json()).toEqual({
+      entryMode: 'password',
+      passwordRequired: true,
+      transcription: false,
+    });
     expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
 
   test('an open office asks for nothing', async () => {
     applySettings({ ENTRY_MODE: 'password', ACCESS_PASSWORD: null });
     const res = await handler()(req('/api/config'));
-    expect(await res.json()).toEqual({ entryMode: 'password', passwordRequired: false });
+    expect(await res.json()).toEqual({
+      entryMode: 'password',
+      passwordRequired: false,
+      transcription: false,
+    });
   });
 
   test('ticket mode never reports a leftover password (the gates are exclusive)', async () => {
     applySettings({ ENTRY_MODE: 'token', ACCESS_PASSWORD: 'still-in-the-env' });
     const res = await handler()(req('/api/config'));
-    expect(await res.json()).toEqual({ entryMode: 'token', passwordRequired: false });
+    expect(await res.json()).toEqual({
+      entryMode: 'token',
+      passwordRequired: false,
+      transcription: false,
+    });
+  });
+});
+
+describe('/api/transcribe-key', () => {
+  const createTranscribeKey = async () => ({ status: 200, body: { apiKey: 'snx_temp_x' } });
+
+  test('needs a joined client', async () => {
+    const res = await handler({ createTranscribeKey })(
+      req('/api/transcribe-key', { method: 'POST' }),
+    );
+    expect(res.status).toBe(401);
+  });
+
+  test('hands a joined client an uncacheable key', async () => {
+    const h = handler({ createTranscribeKey });
+    expect((await h(joined('/api/transcribe-key'))).status).toBe(405);
+    const res = await h(joined('/api/transcribe-key', { method: 'POST' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ apiKey: 'snx_temp_x' });
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
 });
 

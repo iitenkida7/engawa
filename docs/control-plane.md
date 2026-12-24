@@ -125,7 +125,7 @@ larger thing to trust than this feature asks for.
 | `CLOUDFLARE_REALTIME_*` | **From the next group recompute** (including enabling/disabling SFU) |
 | `SFU_PROMOTE_AT` | **From the next group recompute** |
 | `EVENT_WEBHOOK_*` | **At boot only** — the event recorder is built once at startup |
-| `PORT` / `MAP` | Not accepted (environment only, at boot) |
+| `PORT` / `MAP` / `SONIOX_API_KEY` | Not accepted (environment only, at boot) |
 
 ## When a fetch fails
 
@@ -137,10 +137,9 @@ larger thing to trust than this feature asks for.
 
 ## Transcription keys are not accepted
 
-There is deliberately **no** `GROQ_API_KEY` setting. The transcription key is always the user's
-own, kept in their browser. A key supplied by whoever runs the space would let that operator read
-the transcription history of everyone in it from their Groq account — what was said in a
-conversation belongs to the people in it, not to the operator.
+`SONIOX_API_KEY` is read from the **environment only**; a control plane that sends it is ignored.
+It turns on a service that receives people's voices, so whether an office has it is decided on the
+server itself.
 
 ## A minimal implementation
 
