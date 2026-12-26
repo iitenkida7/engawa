@@ -126,7 +126,7 @@ export type ClientMessage =
   // SFU: announce/replace the tracks this client has published to its Cloudflare
   // session, so the server can relay them to the group as a track directory.
   | { type: 'sfu-publish'; sessionId: string; tracks: SfuTrack[] }
-  // Live transcription (Groq Whisper, run in the browser): one recognised
+  // Live transcription (Soniox, streamed from the browser): one recognised
   // utterance, shared with the rest of the caller's group. Text only — the audio
   // goes from the browser straight to the API and never reaches our server.
   | { type: 'transcript'; speakerId: string; text: string; at: number }

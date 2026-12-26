@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
   BLOCK_MS,
-  concatBlocks,
   flushSegment,
   MAX_SEGMENT_MS,
   MIN_SEGMENT_MS,
@@ -26,50 +25,52 @@ function feed(state: ReturnType<typeof newSegmentState>, n: number, level: numbe
   return action;
 }
 
+const SPEECH_BLOCKS = MIN_SEGMENT_MS / BLOCK_MS;
+const SILENCE_BLOCKS = SILENCE_MS / BLOCK_MS;
+
 describe('pushBlock', () => {
   it('holds while nobody is talking, keeping only a short preroll', () => {
     const state = newSegmentState();
-    const action = feed(state, 50, QUIET);
-    expect(action.type).toBe('hold');
+    expect(feed(state, 50, QUIET).type).toBe('hold');
     // Silence must not accumulate without bound — only the preroll is kept.
-    expect(state.blocks.length).toBe(PREROLL_BLOCKS);
+    expect(state.held.length).toBe(PREROLL_BLOCKS);
   });
 
-  it('keeps preroll blocks so the start of a word is not clipped', () => {
+  it('starts as soon as there is enough speech, preroll included', () => {
     const state = newSegmentState();
-    feed(state, PREROLL_BLOCKS, QUIET);
-    pushBlock(state, block(), LOUD);
-    expect(state.blocks.length).toBe(PREROLL_BLOCKS + 1);
-    expect(state.speechSeen).toBe(true);
+    feed(state, 50, QUIET);
+    expect(feed(state, SPEECH_BLOCKS - 1, LOUD).type).toBe('hold');
+    const action = pushBlock(state, block(), LOUD);
+    expect(action.type).toBe('start');
+    // The preroll keeps the start of the first word from being clipped.
+    if (action.type === 'start') {
+      expect(action.blocks.length).toBe(PREROLL_BLOCKS + SPEECH_BLOCKS);
+    }
   });
 
-  it('emits once speech is followed by a long enough silence', () => {
+  it('hands over every block after that, without keeping any', () => {
     const state = newSegmentState();
-    const speechBlocks = Math.ceil(MIN_SEGMENT_MS / BLOCK_MS) + 1;
-    feed(state, speechBlocks, LOUD);
-    const silenceBlocks = SILENCE_MS / BLOCK_MS;
-    let action = feed(state, silenceBlocks - 1, QUIET);
-    expect(action.type).toBe('hold');
-    action = pushBlock(state, block(), QUIET);
-    expect(action.type).toBe('emit');
-    if (action.type === 'emit') expect(action.blocks.length).toBeGreaterThan(speechBlocks);
-    // State resets so the next utterance starts clean.
-    expect(state.blocks.length).toBe(0);
-    expect(state.speechSeen).toBe(false);
+    feed(state, SPEECH_BLOCKS, LOUD);
+    expect(pushBlock(state, block(), LOUD).type).toBe('append');
+    expect(pushBlock(state, block(), QUIET).type).toBe('append');
+    expect(state.held.length).toBe(0);
   });
 
-  it('rides over short pauses inside a sentence', () => {
+  it('rides over short pauses and ends on a long enough one', () => {
     const state = newSegmentState();
     feed(state, 10, LOUD);
-    const action = feed(state, SILENCE_MS / BLOCK_MS - 1, QUIET);
-    expect(action.type).toBe('hold');
+    expect(feed(state, SILENCE_BLOCKS - 1, QUIET).type).toBe('append');
+    pushBlock(state, block(), LOUD);
+    expect(feed(state, SILENCE_BLOCKS - 1, QUIET).type).toBe('append');
+    expect(pushBlock(state, block(), QUIET).type).toBe('end');
+    // State resets so the next utterance starts clean.
+    expect(state).toEqual(newSegmentState());
   });
 
   it('discards a blip too short to be worth a request', () => {
     const state = newSegmentState();
     pushBlock(state, block(), LOUD); // one 100ms block, under MIN_SEGMENT_MS
-    const action = feed(state, SILENCE_MS / BLOCK_MS, QUIET);
-    expect(action.type).toBe('discard');
+    expect(feed(state, SILENCE_BLOCKS, QUIET).type).toBe('discard');
   });
 
   it('discards blips with near silence between them', () => {
@@ -77,49 +78,31 @@ describe('pushBlock', () => {
     // to last is long, but almost none of it is speech.
     const state = newSegmentState();
     pushBlock(state, block(), LOUD);
-    feed(state, SILENCE_MS / BLOCK_MS - 1, QUIET);
+    feed(state, SILENCE_BLOCKS - 1, QUIET);
     pushBlock(state, block(), LOUD);
-    const action = feed(state, SILENCE_MS / BLOCK_MS, QUIET);
-    expect(action.type).toBe('discard');
+    expect(feed(state, SILENCE_BLOCKS, QUIET).type).toBe('discard');
   });
 
   it('cuts a monologue at the maximum segment length', () => {
     const state = newSegmentState();
-    const action = feed(state, MAX_SEGMENT_MS / BLOCK_MS, LOUD);
-    expect(action.type).toBe('emit');
+    expect(feed(state, MAX_SEGMENT_MS / BLOCK_MS - 1, LOUD).type).toBe('append');
+    expect(pushBlock(state, block(), LOUD).type).toBe('end');
   });
 });
 
 describe('flushSegment', () => {
-  it('emits speech captured so far', () => {
+  it('reports a segment that was being sent, and resets', () => {
     const state = newSegmentState();
-    feed(state, Math.ceil(MIN_SEGMENT_MS / BLOCK_MS) + 1, LOUD);
-    const action = flushSegment(state);
-    expect(action.type).toBe('emit');
-    expect(state.blocks.length).toBe(0);
+    feed(state, SPEECH_BLOCKS, LOUD);
+    expect(flushSegment(state)).toBe(true);
+    expect(state).toEqual(newSegmentState());
   });
 
-  it('discards when there was no speech at all', () => {
+  it('has nothing to close for silence or a too-short sound', () => {
     const state = newSegmentState();
     feed(state, 3, QUIET);
-    expect(flushSegment(state).type).toBe('discard');
-  });
-
-  it('discards a too-short utterance', () => {
-    const state = newSegmentState();
     pushBlock(state, block(), LOUD);
-    expect(flushSegment(state).type).toBe('discard');
-  });
-});
-
-describe('concatBlocks', () => {
-  it('joins blocks in order', () => {
-    const out = concatBlocks([new Float32Array([1, 2]), new Float32Array([3])]);
-    expect([...out]).toEqual([1, 2, 3]);
-  });
-
-  it('returns an empty buffer for no blocks', () => {
-    expect(concatBlocks([]).length).toBe(0);
+    expect(flushSegment(state)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 // Utterance segmentation for speech-to-text: decide where one chunk of speech
-// ends and the next begins, so each POST to the API is a whole thought rather
+// ends and the next begins, so each stream to the API is a whole thought rather
 // than an arbitrary slice of the clock.
 //
 // The tap worklet (media/pcm-tap-worklet.ts) hands us fixed 100ms blocks with
@@ -27,12 +27,13 @@ export const SPEECH_RMS = 0.01;
 // inside a sentence, short enough that a reply lands in its own segment.
 export const SILENCE_MS = 900;
 
-// Hard cap on one segment. Whisper reasons over a 30s window, so cutting below
-// that keeps every request inside the model's comfort zone even when someone
-// talks without pausing.
+// Hard cap on one segment, so someone who talks without pausing still sees their
+// words appear, and a stream stays well inside the server's per-stream cap
+// (server soniox.ts).
 export const MAX_SEGMENT_MS = 25_000;
 
-// Segments with less actual speech than this are dropped unsent: a cough or a
+// A segment is sent from the moment it holds this much actual speech; one that
+// ends with less is dropped unsent: a cough or a
 // chair creak that cleared the RMS threshold for a moment costs a request and
 // returns noise (or a hallucinated line). Counted over the blocks that crossed
 // the threshold, not the span from first to last, so two creaks with near
@@ -45,91 +46,87 @@ export const MIN_SEGMENT_MS = 400;
 export const PREROLL_BLOCKS = 3;
 
 export type SegmentState = {
-  // Blocks held for the current segment, oldest first.
-  blocks: Float32Array[];
+  // Blocks held back until the segment has proved to be speech, oldest first.
+  // Empty once it has started: from then on every block is handed over at once.
+  held: Float32Array[];
+  // Whether the segment has started, i.e. is being sent.
+  started: boolean;
+  // Blocks in this segment, held or sent.
+  totalBlocks: number;
   // Consecutive trailing blocks below the speech threshold.
   silentBlocks: number;
-  // Whether any block in this segment has crossed the speech threshold.
-  speechSeen: boolean;
   // How many blocks in this segment crossed the speech threshold.
   voicedBlocks: number;
 };
 
 export function newSegmentState(): SegmentState {
-  return { blocks: [], silentBlocks: 0, speechSeen: false, voicedBlocks: 0 };
+  return { held: [], started: false, totalBlocks: 0, silentBlocks: 0, voicedBlocks: 0 };
 }
 
 export type SegmentAction =
-  // Keep accumulating; nothing to send yet.
+  // Nothing to send (yet).
   | { type: 'hold' }
-  // The segment is complete: these blocks are ready to encode and upload.
-  | { type: 'emit'; blocks: Float32Array[] }
-  // The segment ended but was too short to be worth a request.
+  // Someone is talking: open a segment with everything held so far.
+  | { type: 'start'; blocks: Float32Array[] }
+  // Add this block to the open segment.
+  | { type: 'append' }
+  // Add this block to the open segment, which is now complete.
+  | { type: 'end' }
+  // The segment ended but was too short to be worth sending.
   | { type: 'discard' };
 
-// Pure: fold one block into the segment and say what to do with the result.
-// The caller replaces its state with `state` after each call (mutated in place,
-// like GatedDenoiser's buffers, to avoid churning arrays 10× a second).
+// Pure: fold one block into the segment and say what to do with it. The state
+// is mutated in place (like GatedDenoiser's buffers, to avoid churning arrays
+// 10× a second).
 export function pushBlock(state: SegmentState, block: Float32Array, rms: number): SegmentAction {
   const isSpeech = rms >= SPEECH_RMS;
 
-  if (!state.speechSeen && !isSpeech) {
+  if (state.voicedBlocks === 0 && !isSpeech) {
     // Still waiting for someone to talk: keep just enough room tone to protect
     // the start of the first word.
-    state.blocks.push(block);
-    if (state.blocks.length > PREROLL_BLOCKS) state.blocks.shift();
+    state.held.push(block);
+    if (state.held.length > PREROLL_BLOCKS) state.held.shift();
+    state.totalBlocks = state.held.length;
     return { type: 'hold' };
   }
 
-  state.blocks.push(block);
+  state.totalBlocks++;
   if (isSpeech) {
-    state.speechSeen = true;
     state.voicedBlocks++;
     state.silentBlocks = 0;
   } else {
     state.silentBlocks++;
   }
 
-  const silentMs = state.silentBlocks * BLOCK_MS;
-  const totalMs = state.blocks.length * BLOCK_MS;
-  if (silentMs < SILENCE_MS && totalMs < MAX_SEGMENT_MS) return { type: 'hold' };
+  if (!state.started) {
+    state.held.push(block);
+    if (state.voicedBlocks * BLOCK_MS >= MIN_SEGMENT_MS) {
+      const blocks = state.held;
+      state.held = [];
+      state.started = true;
+      return { type: 'start', blocks };
+    }
+  }
 
-  const speechMs = state.voicedBlocks * BLOCK_MS;
-  const blocks = state.blocks;
+  const over =
+    state.silentBlocks * BLOCK_MS >= SILENCE_MS || state.totalBlocks * BLOCK_MS >= MAX_SEGMENT_MS;
+  if (!over) return { type: state.started ? 'append' : 'hold' };
+
+  const type = state.started ? 'end' : 'discard';
   reset(state);
-  if (speechMs < MIN_SEGMENT_MS) return { type: 'discard' };
-  return { type: 'emit', blocks };
+  return { type };
 }
 
-// Pure: end the current segment early (mic switched off, call ended, the user
-// stopped transcribing) and hand back whatever is worth sending.
-export function flushSegment(state: SegmentState): SegmentAction {
-  const speechMs = state.voicedBlocks * BLOCK_MS;
-  const blocks = state.blocks;
-  const speechSeen = state.speechSeen;
+// Pure: end the current segment early (mic switched off, call ended). True when
+// one was being sent and so has to be closed.
+export function flushSegment(state: SegmentState): boolean {
+  const { started } = state;
   reset(state);
-  if (!speechSeen || speechMs < MIN_SEGMENT_MS) return { type: 'discard' };
-  return { type: 'emit', blocks };
+  return started;
 }
 
 function reset(state: SegmentState) {
-  state.blocks = [];
-  state.silentBlocks = 0;
-  state.speechSeen = false;
-  state.voicedBlocks = 0;
-}
-
-// Pure: flatten a segment's blocks into one contiguous buffer for the encoder.
-export function concatBlocks(blocks: Float32Array[]): Float32Array {
-  let total = 0;
-  for (const b of blocks) total += b.length;
-  const out = new Float32Array(total);
-  let offset = 0;
-  for (const b of blocks) {
-    out.set(b, offset);
-    offset += b.length;
-  }
-  return out;
+  Object.assign(state, newSegmentState());
 }
 
 // Pure: root-mean-square loudness of a block, 0..1.

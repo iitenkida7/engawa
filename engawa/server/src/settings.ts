@@ -30,9 +30,9 @@ export const SETTINGS_SIGNATURE_HEADER = 'x-engawa-signature';
 
 // Settings a control plane may supply. Deliberately a whitelist: PORT and MAP
 // shape the process and the world at boot, and letting a remote endpoint set
-// arbitrary variables would be a much larger thing to trust. There is no
-// transcription key either: one supplied by the operator would let them read
-// everyone's transcription history from their Groq account.
+// arbitrary variables would be a much larger thing to trust. The
+// transcription key (SONIOX_API_KEY) is environment-only as well: turning on a
+// service that receives people's voices is the server owner's decision.
 export const CONTROL_PLANE_KEYS = [
   'ACCESS_PASSWORD',
   'ENTRY_MODE',

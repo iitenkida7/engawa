@@ -255,6 +255,11 @@ CLOUDFLARE_REALTIME_APP_TOKEN=
 # Group size at which calls move to the SFU (optional — default 2, i.e. every call)
 SFU_PROMOTE_AT=
 
+# Transcription via Soniox (optional — without it, the transcribe button is hidden)
+SONIOX_API_KEY=
+# Region of the Soniox project: us (default), eu, jp or in
+SONIOX_REGION=
+
 # Entry password (optional — without it the office is open)
 ACCESS_PASSWORD=
 
@@ -274,6 +279,12 @@ EVENT_INCLUDE_NAMES=
   so even a pair goes through it — chosen for how reliably it connects). Set it to `4` and groups
   of two or three stay P2P, saving a hop of latency and the SFU's bandwidth. Meeting-room zones
   always use the SFU whatever the headcount. Ignored when no SFU is configured.
+- **SONIOX_API_KEY** turns on call transcription. Create a key at the
+  [Soniox Console](https://console.soniox.com) with the real-time speech-to-text and "Temporary API
+  keys" permissions. The key never leaves the server: browsers get short-lived keys and send the
+  audio straight to Soniox. Anyone in the office can start it, billed to your Soniox account.
+  A key only works in the region its Soniox project was created in, which is also where the audio is
+  processed; for anything but the US set **SONIOX_REGION** (`eu`, `jp` or `in`).
 - **ACCESS_PASSWORD** puts a password in front of the name screen. Unset, the office is open.
 - **ENTRY_MODE=token** hands the question of who may enter to **a control plane**. Instead of a
   shared password, people arrive through a link carrying a short-lived **entry ticket** signed by

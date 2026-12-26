@@ -62,6 +62,14 @@ export function sessionLabel(session: TranscriptSession): string {
   });
 }
 
+// Pure: where a line belongs by when it was spoken. A line arrives when its
+// utterance ends, so a short interjection can beat the longer remark it cut into. Lines of the same instant keep their arrival order.
+export function insertIndex(entries: TranscriptEntry[], at: number): number {
+  let i = entries.length;
+  while (i > 0 && entries[i - 1].at > at) i--;
+  return i;
+}
+
 // Pure: the whole transcript as plain text, for copying or saving.
 export function toPlainText(entries: TranscriptEntry[]): string {
   return entries.map((e) => `[${formatClock(e.at)}] ${e.speakerName}: ${e.text}`).join('\n');
@@ -222,18 +230,31 @@ export class TranscriptPanel {
       if (!this.shown) this.show(this.live.id);
     }
     const entries = this.live.entries;
-    const prev = entries[entries.length - 1];
-    entries.push(entry);
-    const visible = this.live === this.shown;
-    if (entries.length > TRANSCRIPT_MAX_ENTRIES) {
-      entries.shift();
-      if (visible) this.body.firstElementChild?.remove();
+    const index = insertIndex(entries, entry.at);
+    entries.splice(index, 0, entry);
+    const dropFirst = entries.length > TRANSCRIPT_MAX_ENTRIES;
+    if (this.live !== this.shown) {
+      if (dropFirst) entries.shift();
+      return;
     }
-    if (!visible) return;
     // Only follow the tail when the reader is already there, so scrolling back
     // to re-read something isn't yanked away by the next line.
     const atBottom = this.body.scrollHeight - this.body.scrollTop - this.body.clientHeight < 40;
-    this.body.appendChild(this.renderRow(entry, continuesGroup(prev, entry)));
+    this.body.insertBefore(
+      this.renderRow(entry, continuesGroup(entries[index - 1], entry)),
+      this.body.children[index] ?? null,
+    );
+    // A line slipped in between may split the next one from its group.
+    const after = entries[index + 1];
+    if (after) {
+      this.body.children[index + 1].replaceWith(
+        this.renderRow(after, continuesGroup(entry, after)),
+      );
+    }
+    if (dropFirst) {
+      entries.shift();
+      this.body.firstElementChild?.remove();
+    }
     if (atBottom) this.scrollToBottom();
   }
 

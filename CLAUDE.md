@@ -119,6 +119,8 @@ docker compose run --rm --no-deps server bun test -t 'verifyAccessPassword'
 - `sfu.ts` — Cloudflare Realtime SFU の制御プレーン（セッション/トラック）を**プロキシ**する。
   App ID/Token はサーバーのみ保持しブラウザに渡さない（turn.ts と同じ作法）。転送先パスはホワイト
   リスト化（SSRF 対策）。メディアは通さずシグナリングのみ。
+- `soniox.ts` — 文字起こし用の**一時キー**を Soniox から発行する（`/api/transcribe-key`。media token 必須）。`SONIOX_API_KEY` はサーバーのみ
+  保持し、**環境変数からだけ**読む（コントロールプレーンのホワイトリストには入れない）。音声はブラウザから Soniox へ直接送るので通らない。
 - `events.ts` — **任意のイベント Webhook**（`EVENT_WEBHOOK_URL`。仕様は `docs/webhook.md`）。入退室と会話の
   開始/終了を JSON で POST するだけで、保存・集計は受信側の関心事（受信サンプルは `examples/webhook-gas/`）。
   会話の追跡は純粋関数 `trackConversations`（近接グループの差分から開始/継続/終了を判定）。開いている滞在・会話は
@@ -136,7 +138,7 @@ docker compose run --rm --no-deps server bun test -t 'verifyAccessPassword'
 共有のマップ形式は `@maps/` エイリアス（`../maps`）で参照する。同一フォルダ内でも `@/` で参照し位置非依存にしてある。
 - **`core/`** — オーケストレーションと基盤: `app.ts`, `boot.ts`, `main.ts`, `types.ts`, `lifecycle.ts`, `network.ts`, `proximity.ts`, `reload.ts`, `background-ticker.ts`, `entry-token.ts`（入室券の取り回し: リンクから取る・アドレスバーから消す・保持。純粋関数）
 - **`rtc/`** — メディアトランスポート（不変条件 #1 の経路）: `webrtc.ts`, `sfu.ts`, `mesh-recovery.ts`（mesh ピア再構築 #184）, `sfu-recovery.ts`（SFU 作り直しのバックオフ #254）, `sdp.ts`, `cam-bitrate.ts`, `rtcstats.ts`, `diag.ts`（デバッグコンソールの接続判定・原因推定・Claude 用診断レポート。純粋関数）
-- **`media/`** — 取得・加工・録画: `media.ts`, `recorder.ts`, `compositor.ts`, `vbg.ts`, `speaking.ts`, `noise.ts`, `noise-worklet.ts`, `rnnoise-wasm.ts`, `voice-gate.ts`, `lowpass.ts`
+- **`media/`** — 取得・加工・録画: `media.ts`, `recorder.ts`, `compositor.ts`, `vbg.ts`, `speaking.ts`, `noise.ts`, `noise-worklet.ts`, `rnnoise-wasm.ts`, `voice-gate.ts`, `lowpass.ts`, `transcriber.ts`, `soniox.ts`, `segmenter.ts`, `pcm.ts`
 - **`world/`** — 2D マップ描画・移動: `canvas.ts`, `tilemap.ts`, `map-data.ts`（取得したマップの受け渡し）, `floor-styles.ts`（床柄・色のパレット）, `pathfind.ts`, `sprites.ts`, `decor.ts`, `player.ts`, `input.ts`, `movement.ts`（自分のグリッド移動・クリック移動）
 - **`ui/`** — DOM パネル・コントロール: `toolbar.ts`, `remote-media.ts`, `panels.ts`, `draggable.ts`, `roster.ts`, `chat.ts`, `notify.ts`, `rec-indicator.ts`, `debug-console.ts`, `sounds.ts`, `video-stall.ts`（映像停止の理由判定。純粋関数）, `face-pip.ts`, `camera-lab.ts`（⋯メニューから別タブで開く `camera-lab.html` のロジック。`SFU_CAM_LAYERS` をループバック接続で実エンコードして見比べる画質ラボ）
 
@@ -165,6 +167,11 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   RNNoise の出力には **7kHz ローパス**（`media/lowpass.ts`。8 次バターワース＝biquad 4 段の純粋ロジック）をかけ、PC の
   コイル鳴きなど声と一緒にゲートを抜ける高い音を落とす。
   追加モデルなしで CPU 負荷は従来と同等。遅延はバッファ込み 30ms（先読み 2 フレームで語頭を欠かさない）。
+- `media/transcriber.ts` / `media/soniox.ts` — 文字起こし。話者ごとの音声を `media/segmenter.ts` が発話単位に区切り、16kHz PCM
+  （`media/pcm.ts`）にして、一時キーで Soniox のリアルタイム WebSocket へ直接送る。**Soniox は接続時間で課金する（無音も含む）ため、
+  発話ごとに短いストリームを開いて閉じる**。話している最中から送り（まとめて送ると認識に発話と同じくらい時間がかかる）、
+  音声は手元に残して切断時は最初から送り直す。送信待ちは話者ごとの列にし、
+  パネルは届いた順ではなく発話時刻順に並べる。一時的な失敗は成功するまで再試行し、キー拒否・残高切れだけ停止する。
 - `core/proximity.ts` — 接続/切断の判定（純粋関数。`CONNECT_RADIUS`/`DISCONNECT_RADIUS` のヒステリシス、
   どちらが initiator かの決定）。テスト容易性のため `core/app.ts` から切り出している。
 - `ui/toolbar.ts`（`ToolbarController`）— マイク/カメラ/画面共有/録画ボタンとデバイス/ステータスメニュー。
@@ -206,7 +213,7 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
    Realtime SFU 経由のみ（SFU でも自前サーバーはメディアフリー）。
 2. **シグナリングサーバーは状態を持たない** — DB 不要。グループ情報・SFU 昇格ラッチ・トラック
    ディレクトリも**一時メモリ**で完結し、再起動でリセットして良い。
-3. **Cloudflare の API キー（TURN / SFU とも）はサーバー側のみ** — ブラウザには短期クレデンシャル、
+3. **Cloudflare（TURN / SFU）と Soniox の API キーはサーバー側のみ** — ブラウザには短期クレデンシャル、
    または `/api/sfu/*` プロキシ経由のアクセスだけを渡す。
 4. **HTTPS 必須**（localhost 開発は例外。WebRTC は https か localhost でのみ動作）。
 5. **シンプルイズベスト** — 過度な抽象化・将来のための設計・不要な機能追加をしない。最小限の変更で目的を達成する。
@@ -220,6 +227,9 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   mesh はピアごとの ICE 交渉で片側だけ失敗しうるのに対し SFU は PeerConnection 1 本で安定するため #309 で
   既定化）。`4` にすると 2〜3 人は P2P のままで遅延 1 ホップぶん有利・SFU 帯域も使わない。2〜32 にクランプ、
   不正値は既定。会議室ゾーンは人数によらず常に SFU。SFU 未設定時は無視。
+- `SONIOX_API_KEY` — 文字起こし（Soniox。任意）。未設定なら `/api/config` の `transcription` が false になり、文字起こしボタンを隠す。
+- `SONIOX_REGION` — Soniox プロジェクトのリージョン（`us` 既定 / `eu` / `jp` / `in`）。キーは作成したリージョンでしか通らない（違うと 401）。
+  接続先の WebSocket URL はサーバーが一時キーと一緒に返す。
 - `ACCESS_PASSWORD` — 単一の入室パスワード（任意）。未設定なら**オープン**で、ログイン時に
   パスワードは一切求めない。設定すると、クライアントは `GET /api/config` で要否を知り、
   **名前入力の前**にパスワードゲートを表示（`POST /api/verify-password` で照合）。join でも

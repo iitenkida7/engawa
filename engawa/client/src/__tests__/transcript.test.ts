@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   continuesGroup,
   formatClock,
+  insertIndex,
   sessionLabel,
   TRANSCRIPT_GROUP_GAP_MS,
   type TranscriptEntry,
@@ -66,5 +67,21 @@ describe('sessionLabel', () => {
     expect(label).toContain('09:05');
     expect(label).toContain('2');
     expect(label).not.toContain('09:05:07');
+  });
+});
+
+describe('insertIndex', () => {
+  const at = (...times: number[]) =>
+    times.map((t) => ({ speakerId: 'a', speakerName: 'A', text: '', at: t }));
+
+  it('appends a line spoken last, and one spoken at the same instant', () => {
+    expect(insertIndex([], 5)).toBe(0);
+    expect(insertIndex(at(1, 5), 6)).toBe(2);
+    expect(insertIndex(at(1, 5), 5)).toBe(2);
+  });
+
+  it('puts a late-arriving line back where it was spoken', () => {
+    expect(insertIndex(at(1, 5, 9), 3)).toBe(1);
+    expect(insertIndex(at(5, 9), 1)).toBe(0);
   });
 });

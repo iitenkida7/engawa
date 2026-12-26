@@ -7,9 +7,15 @@ import {
   type SfuProxyResult,
   isSfuEnabled as sfuEnabledDefault,
 } from './sfu';
+import {
+  createTranscribeKey as createTranscribeKeyDefault,
+  isTranscriptionEnabled,
+  type TranscribeKeyResult,
+} from './soniox';
 import { getTurnCredentials as getTurnCredentialsDefault } from './turn';
 
-// Header the client presents on /api/turn-credentials and /api/sfu/*, carrying
+// Header the client presents on /api/turn-credentials, /api/sfu/* and
+// /api/transcribe-key, carrying
 // the token from `welcome` (see client core/media-auth.ts).
 export const MEDIA_TOKEN_HEADER = 'x-engawa-token';
 
@@ -22,11 +28,12 @@ export type HttpDeps = {
   mapJson: string;
   // Directory the built client is served from.
   publicDir: string;
-  // Seams for the two outbound calls, so tests can exercise the routing
-  // without reaching Cloudflare. Production passes none of them.
+  // Seams for the outbound calls, so tests can exercise the routing without
+  // reaching Cloudflare or Soniox. Production passes none of them.
   getTurnCredentials?: () => Promise<unknown>;
   isSfuEnabled?: () => boolean;
   proxySfuRequest?: (method: string, sessionPath: string, body: unknown) => Promise<SfuProxyResult>;
+  createTranscribeKey?: () => Promise<TranscribeKeyResult>;
 };
 
 // Built per request on purpose: a Response body can only be read once, so a
@@ -47,6 +54,7 @@ export function createHttpHandler(deps: HttpDeps): (req: Request) => Promise<Res
   const getTurnCredentials = deps.getTurnCredentials ?? getTurnCredentialsDefault;
   const isSfuEnabled = deps.isSfuEnabled ?? sfuEnabledDefault;
   const proxySfuRequest = deps.proxySfuRequest ?? proxySfuRequestDefault;
+  const createTranscribeKey = deps.createTranscribeKey ?? createTranscribeKeyDefault;
 
   function hasValidMediaToken(req: Request): boolean {
     const token = req.headers.get(MEDIA_TOKEN_HEADER);
@@ -60,6 +68,18 @@ export function createHttpHandler(deps: HttpDeps): (req: Request) => Promise<Res
       if (!hasValidMediaToken(req)) return unauthorized();
       const iceServers = await getTurnCredentials();
       return Response.json(iceServers, {
+        headers: { 'Cache-Control': 'no-store' },
+      });
+    }
+
+    // Temporary Soniox key for transcription. The browser streams the audio to
+    // Soniox itself; only the key exchange happens here.
+    if (url.pathname === '/api/transcribe-key') {
+      if (!hasValidMediaToken(req)) return unauthorized();
+      if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+      const result = await createTranscribeKey();
+      return Response.json(result.body, {
+        status: result.status,
         headers: { 'Cache-Control': 'no-store' },
       });
     }
@@ -90,6 +110,8 @@ export function createHttpHandler(deps: HttpDeps): (req: Request) => Promise<Res
         {
           entryMode: mode,
           passwordRequired: mode === 'password' && isPasswordRequired(setting('ACCESS_PASSWORD')),
+          // Whether to show the transcribe button at all.
+          transcription: isTranscriptionEnabled(),
         },
         { headers: { 'Cache-Control': 'no-store' } },
       );

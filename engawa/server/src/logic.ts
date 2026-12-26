@@ -597,7 +597,7 @@ export function sfuLatchSeeds(groups: ProximityGroup[]): string[][] {
     .map((g) => g.memberIds);
 }
 
-// Max characters in one shared transcript line. Whisper returns a sentence or
+// Max characters in one shared transcript line. Soniox returns a sentence or
 // two per utterance; anything near this is a malformed or hostile client.
 export const TRANSCRIPT_MAX_LENGTH = 2_000;
 
