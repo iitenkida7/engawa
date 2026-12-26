@@ -62,9 +62,8 @@ export function sessionLabel(session: TranscriptSession): string {
   });
 }
 
-// Pure: where a line belongs by when it was spoken. Recognition takes about as
-// long as the utterance did, so a short reply can arrive before the long remark
-// it answered. Lines of the same instant keep their arrival order.
+// Pure: where a line belongs by when it was spoken. A line arrives when its
+// utterance ends, so a short interjection can beat the longer remark it cut into. Lines of the same instant keep their arrival order.
 export function insertIndex(entries: TranscriptEntry[], at: number): number {
   let i = entries.length;
   while (i > 0 && entries[i - 1].at > at) i--;

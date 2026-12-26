@@ -3,9 +3,9 @@
 // One tap per person — the local mic and every remote mic arrive as separate
 // streams, so who said what falls out of the plumbing instead of needing
 // speaker diarisation. Each tap feeds media/segmenter.ts, which cuts the audio
-// at natural pauses; finished utterances are encoded as 16kHz PCM
-// (media/pcm.ts) and sent to Soniox (media/soniox.ts) straight from the browser,
-// so audio still never touches our server (invariant #1).
+// at natural pauses; each utterance is encoded as 16kHz PCM (media/pcm.ts) and
+// sent to Soniox (media/soniox.ts) as it is spoken, straight from the browser, so
+// audio still never touches our server (invariant #1).
 //
 // The AudioContext is the shared one (media/speaking.ts): a per-person context
 // here would stack on top of the detectors and volume routes already tapping
@@ -15,7 +15,7 @@ import { downsample, encodePcm16, TRANSCRIBE_SAMPLE_RATE } from '@/media/pcm';
 import type { PcmBlockMessage } from '@/media/pcm-tap-worklet';
 import pcmTapWorkletUrl from '@/media/pcm-tap-worklet?worker&url';
 import {
-  concatBlocks,
+  BLOCK_MS,
   flushSegment,
   newSegmentState,
   PCM_TAP_WORKLET_NAME,
@@ -27,6 +27,7 @@ import {
   SonioxFatalError,
   SonioxKeySource,
   transcribeAudio,
+  Utterance,
 } from '@/media/soniox';
 import { getSharedAudioContext } from '@/media/speaking';
 
@@ -42,6 +43,8 @@ type Tap = {
   // so the tap is connected onward at zero gain rather than left dangling.
   sink: GainNode;
   state: SegmentState;
+  // The utterance being spoken right now, if any.
+  utterance: Utterance | null;
   streamId: string;
 };
 
@@ -66,11 +69,10 @@ export class TranscriberManager {
   private workletLoaded = false;
   private running = false;
   private keys = new SonioxKeySource();
-  // One queue per speaker. Soniox works through an utterance only a little
-  // faster than it was spoken, so a single queue would fall further and further
-  // behind whenever people talk over each other. One person's speech can't
-  // outrun their own queue, and only people talking at once open streams at once
-  // (an account may have 10 open by default).
+  // One queue per speaker. A stream lasts as long as the utterance is spoken, so
+  // a single queue would fall further and further behind whenever people talk
+  // over each other. Only people talking at once open streams at once (an
+  // account may have 10 open by default).
   private queues = new Map<string, Promise<void>>();
   private recent: string[] = [];
   private abort: AbortController | null = null;
@@ -135,7 +137,14 @@ export class TranscriberManager {
       const sink = ctx.createGain();
       sink.gain.value = 0;
       source.connect(node).connect(sink).connect(ctx.destination);
-      const tap: Tap = { source, node, sink, state: newSegmentState(), streamId: stream.id };
+      const tap: Tap = {
+        source,
+        node,
+        sink,
+        state: newSegmentState(),
+        utterance: null,
+        streamId: stream.id,
+      };
       node.port.onmessage = (e: MessageEvent<PcmBlockMessage>) => {
         this.onBlock(userId, tap, e.data);
       };
@@ -149,10 +158,10 @@ export class TranscriberManager {
     const tap = this.taps.get(userId);
     if (!tap) return;
     this.taps.delete(userId);
-    // Send whatever was mid-sentence before tearing down, so a thought isn't
+    // Close whatever was mid-sentence before tearing down, so a thought isn't
     // lost because someone walked out of range as they finished it.
-    const action = flushSegment(tap.state);
-    if (action.type === 'emit') this.enqueue(userId, concatBlocks(action.blocks), Date.now());
+    if (flushSegment(tap.state)) tap.utterance?.end();
+    tap.utterance = null;
     tap.node.port.onmessage = null;
     tap.node.port.postMessage('destroy');
     tap.source.disconnect();
@@ -164,27 +173,39 @@ export class TranscriberManager {
     if (!this.running) return;
     const level = this.opts.isSpeaking(userId) ? block.rms : 0;
     const action = pushBlock(tap.state, block.samples, level);
-    if (action.type !== 'emit') return;
-    const samples = concatBlocks(action.blocks);
-    // Timestamp the start of the utterance, not the moment it was recognised.
-    const startedAt = Date.now() - (samples.length / getSharedAudioContext().sampleRate) * 1000;
-    this.enqueue(userId, samples, startedAt);
+    switch (action.type) {
+      case 'start': {
+        tap.utterance = new Utterance();
+        for (const held of action.blocks) tap.utterance.append(this.encode(held));
+        // Timestamp when they began speaking, not when it was recognised.
+        this.enqueue(userId, tap.utterance, Date.now() - action.blocks.length * BLOCK_MS);
+        break;
+      }
+      case 'append':
+        tap.utterance?.append(this.encode(block.samples));
+        break;
+      case 'end':
+        tap.utterance?.append(this.encode(block.samples));
+        tap.utterance?.end();
+        tap.utterance = null;
+        break;
+    }
   }
 
-  // Encode now, not when the request goes out: a queued segment then waits as
-  // the 16kHz 16-bit PCM it will be sent as (about 1/6 of the 48kHz float
-  // samples), held in a Blob rather than on the JS heap. A backlog while the API
-  // is rate-limiting or the network is down stays small without dropping
-  // anything.
-  private enqueue(userId: string, samples: Float32Array, startedAt: number) {
+  // Encode block by block: a waiting utterance is then held as the 16kHz 16-bit
+  // PCM it will be sent as, about 1/6 of the 48kHz float samples, so a backlog
+  // while Soniox is rate-limiting or the network is down stays small.
+  private encode(samples: Float32Array): ArrayBuffer {
+    return encodePcm16(downsample(samples, getSharedAudioContext().sampleRate));
+  }
+
+  private enqueue(userId: string, utterance: Utterance, startedAt: number) {
     const signal = this.abort?.signal;
-    const rate = getSharedAudioContext().sampleRate;
-    const pcm = new Blob([encodePcm16(downsample(samples, rate))]);
     const previous = this.queues.get(userId) ?? Promise.resolve();
     const next = previous.then(async () => {
       if (!this.running || signal?.aborted) return;
       try {
-        const text = await transcribeAudio(pcm, {
+        const text = await transcribeAudio(utterance, {
           keys: this.keys,
           sampleRate: TRANSCRIBE_SAMPLE_RATE,
           language: this.opts.getLanguage(),

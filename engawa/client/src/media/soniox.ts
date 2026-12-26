@@ -6,14 +6,15 @@
 //
 // Soniox bills for as long as a stream is open, silence included, so instead of
 // one long stream per person each utterance (media/segmenter.ts) gets a short
-// stream of its own: send it all, say it's over, collect the text.
+// stream of its own, opened once someone is talking and fed as they speak. That
+// way most of the recognition is done by the time they stop.
 
 import { mediaAuthHeaders } from '@/core/media-auth';
 
 const SONIOX_MODEL = 'stt-rt-v6';
 
-// One stream, connect to last token. Utterances are capped at 25s and Soniox
-// works through them a little faster than real time.
+// One stream, connect to last token. Utterances are capped at 25s, and one sent
+// late in one go takes Soniox about that long again.
 const STREAM_TIMEOUT_MS = 60_000;
 const KEY_TIMEOUT_MS = 10_000;
 // Replace a key this long before it expires, so it can't lapse mid-connect.
@@ -132,6 +133,36 @@ export class SonioxKeySource {
   }
 }
 
+// One person's utterance as mono 16-bit PCM, possibly still being spoken. All
+// of it is kept, so a dropped stream can be replayed from the start.
+export class Utterance {
+  private chunks: ArrayBuffer[] = [];
+  private ended = false;
+  private listener: ((chunk: ArrayBuffer | null) => void) | null = null;
+
+  append(chunk: ArrayBuffer) {
+    this.chunks.push(chunk);
+    this.listener?.(chunk);
+  }
+
+  end() {
+    this.ended = true;
+    this.listener?.(null);
+  }
+
+  // Hand over everything so far, then whatever follows; null marks the end.
+  // One follower at a time.
+  follow(listener: (chunk: ArrayBuffer | null) => void) {
+    for (const chunk of this.chunks) listener(chunk);
+    if (this.ended) listener(null);
+    else this.listener = listener;
+  }
+
+  unfollow() {
+    this.listener = null;
+  }
+}
+
 export type TranscribeOptions = {
   keys: Pick<SonioxKeySource, 'get' | 'invalidate'>;
   sampleRate: number;
@@ -146,16 +177,18 @@ export type TranscribeOptions = {
   onRateLimited?: (attempt: number) => void;
 };
 
-// Transcribe one utterance (mono 16-bit PCM) and return its text, '' if there
-// was none. Transient failures are retried until success or abort; throws
+// Transcribe one utterance, sending it as it is spoken, and return its text once
+// it is over ('' if there was none). Transient failures are retried until success or abort; throws
 // SonioxFatalError when no utterance can succeed, SonioxRequestError when this
 // one can't.
-export async function transcribeAudio(pcm: Blob, opts: TranscribeOptions): Promise<string> {
-  const audio = await pcm.arrayBuffer();
+export async function transcribeAudio(
+  utterance: Utterance,
+  opts: TranscribeOptions,
+): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
       const credential = await opts.keys.get(opts.signal);
-      return (await runStream(audio, credential, opts)).trim();
+      return (await runStream(utterance, credential, opts)).trim();
     } catch (err) {
       if (err instanceof SonioxFatalError || err instanceof SonioxRequestError) throw err;
       if (opts.signal?.aborted) throw err;
@@ -170,7 +203,7 @@ export async function transcribeAudio(pcm: Blob, opts: TranscribeOptions): Promi
 }
 
 function runStream(
-  audio: ArrayBuffer,
+  utterance: Utterance,
   { apiKey, url }: SonioxCredential,
   opts: TranscribeOptions,
 ): Promise<string> {
@@ -187,6 +220,7 @@ function runStream(
     const settle = (done: () => void) => {
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
+      utterance.unfollow();
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
       ws.close();
       done();
@@ -207,9 +241,8 @@ function runStream(
           ...(opts.context ? { context: { text: opts.context } } : {}),
         }),
       );
-      ws.send(audio);
       // An empty text frame ends the audio; the rest of the tokens follow.
-      ws.send('');
+      utterance.follow((chunk) => ws.send(chunk ?? ''));
     };
     ws.onmessage = (e: MessageEvent) => {
       let msg: StreamMessage;

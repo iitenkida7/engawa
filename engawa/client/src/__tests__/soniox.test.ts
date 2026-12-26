@@ -7,6 +7,7 @@ import {
   SonioxKeySource,
   SonioxRequestError,
   transcribeAudio,
+  Utterance,
 } from '@/media/soniox';
 
 const realFetch = globalThis.fetch;
@@ -59,7 +60,14 @@ function fakeKeys(url: string) {
   };
 }
 
-const PCM = new Blob([new Uint8Array(3200)]);
+// An utterance that is already over, in two chunks.
+function spoken() {
+  const utterance = new Utterance();
+  utterance.append(new ArrayBuffer(3200));
+  utterance.append(new ArrayBuffer(1600));
+  utterance.end();
+  return utterance;
+}
 
 describe('finalText', () => {
   it('joins settled tokens, skipping provisional ones and markers', () => {
@@ -117,7 +125,7 @@ describe('transcribeAudio', () => {
         { tokens: [], finished: true },
       ],
     ]);
-    const text = await transcribeAudio(PCM, {
+    const text = await transcribeAudio(spoken(), {
       keys: fakeKeys(url),
       sampleRate: 16_000,
       language: 'ja',
@@ -125,7 +133,7 @@ describe('transcribeAudio', () => {
     });
     expect(text).toBe('こんにちは');
     expect(streams[0].protocols).toBe('soniox-api-key, key-1');
-    const [config, audio, end] = streams[0].frames;
+    const [config, ...rest] = streams[0].frames;
     expect(JSON.parse(config as string)).toEqual({
       model: 'stt-rt-v6',
       audio_format: 'pcm_s16le',
@@ -134,8 +142,22 @@ describe('transcribeAudio', () => {
       language_hints: ['ja'],
       context: { text: '前の発言' },
     });
-    expect(audio).toBe(3200);
-    expect(end).toBe('');
+    expect(rest).toEqual([3200, 1600, '']);
+  });
+
+  it('sends an utterance while it is still being spoken', async () => {
+    const { url, streams } = fakeSoniox([
+      [{ tokens: [{ text: 'はい', is_final: true }], finished: true }],
+    ]);
+    const utterance = new Utterance();
+    utterance.append(new ArrayBuffer(3200));
+    const run = transcribeAudio(utterance, { keys: fakeKeys(url), sampleRate: 16_000 });
+    while ((streams[0]?.frames.length ?? 0) < 2) await Bun.sleep(1);
+    expect(streams[0].frames.slice(1)).toEqual([3200]);
+    utterance.append(new ArrayBuffer(1600));
+    utterance.end();
+    expect(await run).toBe('はい');
+    expect(streams[0].frames.slice(1)).toEqual([3200, 1600, '']);
   });
 
   it('retries a dropped stream from scratch with a fresh key', async () => {
@@ -144,8 +166,9 @@ describe('transcribeAudio', () => {
       [{ tokens: [{ text: '途中', is_final: true }] }],
       [{ tokens: [{ text: '全部', is_final: true }], finished: true }],
     ]);
-    const text = await transcribeAudio(PCM, { keys: fakeKeys(url), sampleRate: 16_000 });
+    const text = await transcribeAudio(spoken(), { keys: fakeKeys(url), sampleRate: 16_000 });
     expect(text).toBe('全部');
+    expect(streams[1].frames.slice(1)).toEqual([3200, 1600, '']);
     expect(streams.map((s) => s.protocols)).toEqual([
       'soniox-api-key, key-1',
       'soniox-api-key, key-2',
@@ -159,7 +182,7 @@ describe('transcribeAudio', () => {
       [{ tokens: [], finished: true }],
     ]);
     const attempts: number[] = [];
-    const text = await transcribeAudio(PCM, {
+    const text = await transcribeAudio(spoken(), {
       keys: fakeKeys(url),
       sampleRate: 16_000,
       onRateLimited: (n) => attempts.push(n),
@@ -173,7 +196,7 @@ describe('transcribeAudio', () => {
     const { url, streams } = fakeSoniox([
       [{ error_code: 402, error_type: 'organization_balance_exhausted', error_message: '' }],
     ]);
-    const run = transcribeAudio(PCM, { keys: fakeKeys(url), sampleRate: 16_000 });
+    const run = transcribeAudio(spoken(), { keys: fakeKeys(url), sampleRate: 16_000 });
     await expect(run).rejects.toBeInstanceOf(SonioxFatalError);
     expect(streams).toHaveLength(1);
   });
@@ -182,7 +205,7 @@ describe('transcribeAudio', () => {
     const ctl = new AbortController();
     console.warn = () => ctl.abort();
     const { url, streams } = fakeSoniox([[]]);
-    const run = transcribeAudio(PCM, {
+    const run = transcribeAudio(spoken(), {
       keys: fakeKeys(url),
       sampleRate: 16_000,
       signal: ctl.signal,
