@@ -257,6 +257,8 @@ SFU_PROMOTE_AT=
 
 # Transcription via Soniox (optional — without it, the transcribe button is hidden)
 SONIOX_API_KEY=
+# Region of the Soniox project: us (default), eu, jp or in
+SONIOX_REGION=
 
 # Entry password (optional — without it the office is open)
 ACCESS_PASSWORD=
@@ -281,6 +283,8 @@ EVENT_INCLUDE_NAMES=
   [Soniox Console](https://console.soniox.com) with the real-time speech-to-text and "Temporary API
   keys" permissions. The key never leaves the server: browsers get short-lived keys and send the
   audio straight to Soniox. Anyone in the office can start it, billed to your Soniox account.
+  A key only works in the region its Soniox project was created in, which is also where the audio is
+  processed; for anything but the US set **SONIOX_REGION** (`eu`, `jp` or `in`).
 - **ACCESS_PASSWORD** puts a password in front of the name screen. Unset, the office is open.
 - **ENTRY_MODE=token** hands the question of who may enter to **a control plane**. Instead of a
   shared password, people arrive through a link carrying a short-lived **entry ticket** signed by

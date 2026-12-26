@@ -125,7 +125,7 @@ larger thing to trust than this feature asks for.
 | `CLOUDFLARE_REALTIME_*` | **From the next group recompute** (including enabling/disabling SFU) |
 | `SFU_PROMOTE_AT` | **From the next group recompute** |
 | `EVENT_WEBHOOK_*` | **At boot only** — the event recorder is built once at startup |
-| `PORT` / `MAP` / `SONIOX_API_KEY` | Not accepted (environment only, at boot) |
+| `PORT` / `MAP` / `SONIOX_*` | Not accepted (environment only, at boot) |
 
 ## When a fetch fails
 

@@ -169,7 +169,8 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   追加モデルなしで CPU 負荷は従来と同等。遅延はバッファ込み 30ms（先読み 2 フレームで語頭を欠かさない）。
 - `media/transcriber.ts` / `media/soniox.ts` — 文字起こし。話者ごとの音声を `media/segmenter.ts` が発話単位に区切り、16kHz PCM
   （`media/pcm.ts`）にして、一時キーで Soniox のリアルタイム WebSocket へ直接送る。**Soniox は接続時間で課金する（無音も含む）ため、
-  発話ごとに短いストリームを開いて閉じる**。一時的な失敗は成功するまで再試行し、キー拒否・残高切れだけ停止する。
+  発話ごとに短いストリームを開いて閉じる**。認識には発話の長さに近い時間がかかるので送信待ちは話者ごとの列にし、
+  パネルは届いた順ではなく発話時刻順に並べる。一時的な失敗は成功するまで再試行し、キー拒否・残高切れだけ停止する。
 - `core/proximity.ts` — 接続/切断の判定（純粋関数。`CONNECT_RADIUS`/`DISCONNECT_RADIUS` のヒステリシス、
   どちらが initiator かの決定）。テスト容易性のため `core/app.ts` から切り出している。
 - `ui/toolbar.ts`（`ToolbarController`）— マイク/カメラ/画面共有/録画ボタンとデバイス/ステータスメニュー。
@@ -226,6 +227,8 @@ App が仲介する（既存の Manager-callback パターン）。主なモジ�
   既定化）。`4` にすると 2〜3 人は P2P のままで遅延 1 ホップぶん有利・SFU 帯域も使わない。2〜32 にクランプ、
   不正値は既定。会議室ゾーンは人数によらず常に SFU。SFU 未設定時は無視。
 - `SONIOX_API_KEY` — 文字起こし（Soniox。任意）。未設定なら `/api/config` の `transcription` が false になり、文字起こしボタンを隠す。
+- `SONIOX_REGION` — Soniox プロジェクトのリージョン（`us` 既定 / `eu` / `jp` / `in`）。キーは作成したリージョンでしか通らない（違うと 401）。
+  接続先の WebSocket URL はサーバーが一時キーと一緒に返す。
 - `ACCESS_PASSWORD` — 単一の入室パスワード（任意）。未設定なら**オープン**で、ログイン時に
   パスワードは一切求めない。設定すると、クライアントは `GET /api/config` で要否を知り、
   **名前入力の前**にパスワードゲートを表示（`POST /api/verify-password` で照合）。join でも

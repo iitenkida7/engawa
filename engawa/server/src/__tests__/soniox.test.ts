@@ -4,6 +4,7 @@ import { createTranscribeKey, isTranscriptionEnabled } from '../soniox';
 const realFetch = globalThis.fetch;
 const realError = console.error;
 const realKey = process.env.SONIOX_API_KEY;
+const realRegion = process.env.SONIOX_REGION;
 
 const calls: [string, RequestInit][] = [];
 
@@ -16,6 +17,7 @@ function stubFetch(reply: () => Response | Promise<Response>) {
 
 beforeEach(() => {
   process.env.SONIOX_API_KEY = 'long-lived-key';
+  delete process.env.SONIOX_REGION;
   console.error = () => {};
 });
 
@@ -25,6 +27,8 @@ afterEach(() => {
   calls.length = 0;
   if (realKey === undefined) delete process.env.SONIOX_API_KEY;
   else process.env.SONIOX_API_KEY = realKey;
+  if (realRegion === undefined) delete process.env.SONIOX_REGION;
+  else process.env.SONIOX_REGION = realRegion;
 });
 
 describe('createTranscribeKey', () => {
@@ -39,7 +43,14 @@ describe('createTranscribeKey', () => {
   test('hands out the temporary key and never the real one', async () => {
     stubFetch(() => Response.json({ api_key: 'snx_temp_x', expires_at: 'z' }, { status: 201 }));
     const result = await createTranscribeKey();
-    expect(result).toEqual({ status: 200, body: { apiKey: 'snx_temp_x', expiresInSec: 300 } });
+    expect(result).toEqual({
+      status: 200,
+      body: {
+        apiKey: 'snx_temp_x',
+        expiresInSec: 300,
+        url: 'wss://stt-rt.soniox.com/transcribe-websocket',
+      },
+    });
     expect(JSON.stringify(result)).not.toContain('long-lived-key');
 
     const [url, init] = calls[0];
@@ -50,6 +61,22 @@ describe('createTranscribeKey', () => {
       expires_in_seconds: 300,
       max_session_duration_seconds: 120,
     });
+  });
+
+  test('uses the endpoints of the configured region', async () => {
+    process.env.SONIOX_REGION = 'JP';
+    stubFetch(() => Response.json({ api_key: 'snx_temp_x' }, { status: 201 }));
+    expect(await createTranscribeKey()).toMatchObject({
+      body: { url: 'wss://stt-rt.jp.soniox.com/transcribe-websocket' },
+    });
+    expect(calls[0][0]).toBe('https://api.jp.soniox.com/v1/auth/temporary-api-key');
+  });
+
+  test('refuses an unknown region without sending the key anywhere', async () => {
+    process.env.SONIOX_REGION = 'mars';
+    stubFetch(() => Response.json({}));
+    expect((await createTranscribeKey()).status).toBe(503);
+    expect(calls).toHaveLength(0);
   });
 
   test('tells a rejected key apart from an outage', async () => {

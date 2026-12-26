@@ -117,7 +117,7 @@ res.type('application/json').send(body);   // ← 同じバイト列を送るこ
 | `CLOUDFLARE_REALTIME_*` | **次のグループ再計算から**（SFU の有効/無効を含む） |
 | `SFU_PROMOTE_AT` | **次のグループ再計算から** |
 | `EVENT_WEBHOOK_*` | **起動時のみ**（イベント記録はサーバー起動時に 1 度組み立てられます） |
-| `PORT` / `MAP` / `SONIOX_API_KEY` | 受け付けません（環境変数のみ・起動時） |
+| `PORT` / `MAP` / `SONIOX_*` | 受け付けません（環境変数のみ・起動時） |
 
 ## 失敗したとき
 

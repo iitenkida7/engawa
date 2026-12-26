@@ -49,10 +49,10 @@ function fakeSoniox(replies: object[][]) {
   return { url: `ws://localhost:${server.port}`, streams };
 }
 
-function fakeKeys() {
+function fakeKeys(url: string) {
   let issued = 1;
   return {
-    get: async () => `key-${issued}`,
+    get: async () => ({ apiKey: `key-${issued}`, url }),
     invalidate: () => {
       issued++;
     },
@@ -118,11 +118,10 @@ describe('transcribeAudio', () => {
       ],
     ]);
     const text = await transcribeAudio(PCM, {
-      keys: fakeKeys(),
+      keys: fakeKeys(url),
       sampleRate: 16_000,
       language: 'ja',
       context: '前の発言',
-      url,
     });
     expect(text).toBe('こんにちは');
     expect(streams[0].protocols).toBe('soniox-api-key, key-1');
@@ -145,7 +144,7 @@ describe('transcribeAudio', () => {
       [{ tokens: [{ text: '途中', is_final: true }] }],
       [{ tokens: [{ text: '全部', is_final: true }], finished: true }],
     ]);
-    const text = await transcribeAudio(PCM, { keys: fakeKeys(), sampleRate: 16_000, url });
+    const text = await transcribeAudio(PCM, { keys: fakeKeys(url), sampleRate: 16_000 });
     expect(text).toBe('全部');
     expect(streams.map((s) => s.protocols)).toEqual([
       'soniox-api-key, key-1',
@@ -161,10 +160,9 @@ describe('transcribeAudio', () => {
     ]);
     const attempts: number[] = [];
     const text = await transcribeAudio(PCM, {
-      keys: fakeKeys(),
+      keys: fakeKeys(url),
       sampleRate: 16_000,
       onRateLimited: (n) => attempts.push(n),
-      url,
     });
     expect(text).toBe('');
     expect(attempts).toEqual([1]);
@@ -175,7 +173,7 @@ describe('transcribeAudio', () => {
     const { url, streams } = fakeSoniox([
       [{ error_code: 402, error_type: 'organization_balance_exhausted', error_message: '' }],
     ]);
-    const run = transcribeAudio(PCM, { keys: fakeKeys(), sampleRate: 16_000, url });
+    const run = transcribeAudio(PCM, { keys: fakeKeys(url), sampleRate: 16_000 });
     await expect(run).rejects.toBeInstanceOf(SonioxFatalError);
     expect(streams).toHaveLength(1);
   });
@@ -185,10 +183,9 @@ describe('transcribeAudio', () => {
     console.warn = () => ctl.abort();
     const { url, streams } = fakeSoniox([[]]);
     const run = transcribeAudio(PCM, {
-      keys: fakeKeys(),
+      keys: fakeKeys(url),
       sampleRate: 16_000,
       signal: ctl.signal,
-      url,
     });
     await expect(run).rejects.toThrow('aborted');
     expect(streams).toHaveLength(1);
@@ -199,23 +196,27 @@ describe('SonioxKeySource', () => {
   function stubKeys(expiresInSec: number) {
     let n = 0;
     globalThis.fetch = (async () =>
-      Response.json({ apiKey: `k${++n}`, expiresInSec })) as unknown as typeof fetch;
+      Response.json({
+        apiKey: `k${++n}`,
+        url: 'wss://x',
+        expiresInSec,
+      })) as unknown as typeof fetch;
   }
 
   it('reuses a key until it is invalidated', async () => {
     stubKeys(300);
     const keys = new SonioxKeySource();
-    expect(await keys.get()).toBe('k1');
-    expect(await keys.get()).toBe('k1');
+    expect((await keys.get()).apiKey).toBe('k1');
+    expect((await keys.get()).apiKey).toBe('k1');
     keys.invalidate();
-    expect(await keys.get()).toBe('k2');
+    expect((await keys.get()).apiKey).toBe('k2');
   });
 
   it('replaces a key that is about to expire', async () => {
     stubKeys(10);
     const keys = new SonioxKeySource();
-    expect(await keys.get()).toBe('k1');
-    expect(await keys.get()).toBe('k2');
+    expect((await keys.get()).apiKey).toBe('k1');
+    expect((await keys.get()).apiKey).toBe('k2');
   });
 
   it('is fatal when the server has no usable key, transient otherwise', async () => {

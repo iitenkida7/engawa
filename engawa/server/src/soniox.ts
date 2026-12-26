@@ -4,7 +4,14 @@
 // is handed a temporary key and opens its own websocket to Soniox with it, so
 // the audio never passes through here (invariant #1).
 
-const TEMPORARY_KEY_URL = 'https://api.soniox.com/v1/auth/temporary-api-key';
+// A key belongs to the region its Soniox project was created in, and every other
+// region's endpoints reject it. Audio is processed and stored in that region.
+const REGION_DOMAINS: Record<string, string> = {
+  us: 'soniox.com',
+  eu: 'eu.soniox.com',
+  jp: 'jp.soniox.com',
+  in: 'in.soniox.com',
+};
 const FETCH_TIMEOUT_MS = 8000;
 
 // How long a key can open new streams. Clients reuse one across utterances and
@@ -23,6 +30,12 @@ function apiKey(): string {
   return process.env.SONIOX_API_KEY?.trim() ?? '';
 }
 
+// null when SONIOX_REGION names no region we know.
+function regionDomain(): string | null {
+  const region = process.env.SONIOX_REGION?.trim().toLowerCase() || 'us';
+  return REGION_DOMAINS[region] ?? null;
+}
+
 export function isTranscriptionEnabled(): boolean {
   return apiKey() !== '';
 }
@@ -39,9 +52,15 @@ function failure(status: number, errorCode: string, errorDescription: string): T
 export async function createTranscribeKey(): Promise<TranscribeKeyResult> {
   const key = apiKey();
   if (!key) return failure(503, 'transcription_disabled', 'SONIOX_API_KEY is not set');
+  const domain = regionDomain();
+  if (!domain) {
+    const known = Object.keys(REGION_DOMAINS).join(', ');
+    console.error(`SONIOX_REGION must be one of ${known}`);
+    return failure(503, 'transcription_disabled', 'SONIOX_REGION is not a known region');
+  }
 
   try {
-    const res = await fetch(TEMPORARY_KEY_URL, {
+    const res = await fetch(`https://api.${domain}/v1/auth/temporary-api-key`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -64,7 +83,14 @@ export async function createTranscribeKey(): Promise<TranscribeKeyResult> {
     }
     // A duration rather than Soniox's expires_at, so a wrong client clock
     // doesn't matter.
-    return { status: 200, body: { apiKey: data.api_key, expiresInSec: TEMPORARY_KEY_TTL_S } };
+    return {
+      status: 200,
+      body: {
+        apiKey: data.api_key,
+        expiresInSec: TEMPORARY_KEY_TTL_S,
+        url: `wss://stt-rt.${domain}/transcribe-websocket`,
+      },
+    };
   } catch (err) {
     console.error('Soniox temporary key fetch error:', err);
     return failure(502, 'transcription_upstream', 'Soniox is unavailable');

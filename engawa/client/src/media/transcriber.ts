@@ -66,9 +66,12 @@ export class TranscriberManager {
   private workletLoaded = false;
   private running = false;
   private keys = new SonioxKeySource();
-  // One stream at a time: Soniox limits how many an account may have open (10 by
-  // default), and that is shared by every call in the office.
-  private queue: Promise<void> = Promise.resolve();
+  // One queue per speaker. Soniox works through an utterance only a little
+  // faster than it was spoken, so a single queue would fall further and further
+  // behind whenever people talk over each other. One person's speech can't
+  // outrun their own queue, and only people talking at once open streams at once
+  // (an account may have 10 open by default).
+  private queues = new Map<string, Promise<void>>();
   private recent: string[] = [];
   private abort: AbortController | null = null;
 
@@ -105,6 +108,7 @@ export class TranscriberManager {
     this.abort?.abort();
     this.abort = null;
     for (const userId of [...this.taps.keys()]) this.removeStream(userId);
+    this.queues.clear();
     this.recent = [];
   }
 
@@ -176,7 +180,8 @@ export class TranscriberManager {
     const signal = this.abort?.signal;
     const rate = getSharedAudioContext().sampleRate;
     const pcm = new Blob([encodePcm16(downsample(samples, rate))]);
-    this.queue = this.queue.then(async () => {
+    const previous = this.queues.get(userId) ?? Promise.resolve();
+    const next = previous.then(async () => {
       if (!this.running || signal?.aborted) return;
       try {
         const text = await transcribeAudio(pcm, {
@@ -198,6 +203,7 @@ export class TranscriberManager {
         if (reason) this.stop();
       }
     });
+    this.queues.set(userId, next);
   }
 
   private async ensureWorklet() {

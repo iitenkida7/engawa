@@ -10,11 +10,10 @@
 
 import { mediaAuthHeaders } from '@/core/media-auth';
 
-const SONIOX_URL = 'wss://stt-rt.soniox.com/transcribe-websocket';
 const SONIOX_MODEL = 'stt-rt-v6';
 
 // One stream, connect to last token. Utterances are capped at 25s and Soniox
-// works through a backlog faster than real time.
+// works through them a little faster than real time.
 const STREAM_TIMEOUT_MS = 60_000;
 const KEY_TIMEOUT_MS = 10_000;
 // Replace a key this long before it expires, so it can't lapse mid-connect.
@@ -85,12 +84,16 @@ export function finalText(msg: StreamMessage): string {
   return out;
 }
 
+// A temporary key and the endpoint it works on, which depends on the region the
+// server's Soniox project is in.
+export type SonioxCredential = { apiKey: string; url: string };
+
 // The temporary key, reused across utterances until it is about to expire.
 export class SonioxKeySource {
-  private key: string | null = null;
+  private key: SonioxCredential | null = null;
   private expiresAt = 0;
 
-  async get(signal?: AbortSignal): Promise<string> {
+  async get(signal?: AbortSignal): Promise<SonioxCredential> {
     if (this.key && Date.now() < this.expiresAt - KEY_MARGIN_MS) return this.key;
     const timeout = AbortSignal.timeout(KEY_TIMEOUT_MS);
     const res = await fetch('/api/transcribe-key', {
@@ -100,6 +103,7 @@ export class SonioxKeySource {
     });
     const data = (await res.json().catch(() => ({}))) as {
       apiKey?: unknown;
+      url?: unknown;
       expiresInSec?: unknown;
       errorCode?: unknown;
     };
@@ -109,11 +113,17 @@ export class SonioxKeySource {
     if (data.errorCode === 'transcription_auth') {
       throw new SonioxFatalError('auth', 'Soniox rejected the server API key');
     }
-    if (!res.ok || typeof data.apiKey !== 'string' || typeof data.expiresInSec !== 'number') {
+    const { apiKey, url, expiresInSec } = data;
+    if (
+      !res.ok ||
+      typeof apiKey !== 'string' ||
+      typeof url !== 'string' ||
+      typeof expiresInSec !== 'number'
+    ) {
       throw new Error(`temporary key request failed: ${res.status}`);
     }
-    this.key = data.apiKey;
-    this.expiresAt = Date.now() + data.expiresInSec * 1000;
+    this.key = { apiKey, url };
+    this.expiresAt = Date.now() + expiresInSec * 1000;
     return this.key;
   }
 
@@ -134,8 +144,6 @@ export type TranscribeOptions = {
   // Called each time Soniox answers 429, with how many tries have failed so
   // far. The utterance is still retried until it goes through.
   onRateLimited?: (attempt: number) => void;
-  // Test seam: where the stream goes.
-  url?: string;
 };
 
 // Transcribe one utterance (mono 16-bit PCM) and return its text, '' if there
@@ -146,8 +154,8 @@ export async function transcribeAudio(pcm: Blob, opts: TranscribeOptions): Promi
   const audio = await pcm.arrayBuffer();
   for (let attempt = 1; ; attempt++) {
     try {
-      const key = await opts.keys.get(opts.signal);
-      return (await runStream(audio, key, opts)).trim();
+      const credential = await opts.keys.get(opts.signal);
+      return (await runStream(audio, credential, opts)).trim();
     } catch (err) {
       if (err instanceof SonioxFatalError || err instanceof SonioxRequestError) throw err;
       if (opts.signal?.aborted) throw err;
@@ -161,7 +169,11 @@ export async function transcribeAudio(pcm: Blob, opts: TranscribeOptions): Promi
   }
 }
 
-function runStream(audio: ArrayBuffer, key: string, opts: TranscribeOptions): Promise<string> {
+function runStream(
+  audio: ArrayBuffer,
+  { apiKey, url }: SonioxCredential,
+  opts: TranscribeOptions,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(new Error('aborted'));
@@ -169,7 +181,7 @@ function runStream(audio: ArrayBuffer, key: string, opts: TranscribeOptions): Pr
     }
     // Browsers can't set headers on a websocket, so the key travels in the
     // protocols list — the form Soniox documents for temporary keys.
-    const ws = new WebSocket(opts.url ?? SONIOX_URL, ['soniox-api-key', key]);
+    const ws = new WebSocket(url, ['soniox-api-key', apiKey]);
     let text = '';
 
     const settle = (done: () => void) => {
